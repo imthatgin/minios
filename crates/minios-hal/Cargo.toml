@@ -1,0 +1,9 @@
+[package]
+name = "minios-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+minios-gfx.workspace = true
+minios-eink.workspace = true

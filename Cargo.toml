@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["firmware/sticky"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+minios-gfx = { path = "crates/minios-gfx" }
+minios-eink = { path = "crates/minios-eink" }
+minios-hal = { path = "crates/minios-hal" }
+minios-kernel = { path = "crates/minios-kernel" }
+font8x8 = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

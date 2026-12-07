@@ -1,0 +1,377 @@
+# Minios
+
+A small operating system for the **Seeed Studio reTerminal Sticky** — a card-sized
+ESP32-S3 device with an 800×480 touch e-ink display. The entire OS is written in
+Rust from the reset vector; apps are packaged Lua experiences; the device is
+managed entirely from its own screen. No phone, no companion app, no Linux
+underneath.
+
+This document is the working design. The scaffold in this repository implements
+M0 (see the roadmap).
+
+---
+
+## 1. Goals and constraints
+
+| Requirement | Consequence in this design |
+| --- | --- |
+| Exclusively Rust codebase | Bare-metal `no_std` firmware on `esp-hal`. The only non-Rust in a boot image is Espressif's radio blob, which every ESP32 firmware uses and which no stack can avoid. |
+| Managed entirely from the screen | Settings, Wi-Fi onboarding (with on-screen touch keyboard), app installs and sideloading are all on-device. Sideload via microSD. |
+| Modular, simple, self-contained | Small crates with one job each, a single `Hal` trait as the platform seam, no async runtime, no OS services we don't own. |
+| Simulator-first development | The OS core compiles unchanged on the host; the simulator swaps the `Hal` implementation for a virtual device. Headless mode gives deterministic, scripted regression runs. |
+| Apps in Lua, simple but flexible | One small event/lifecycle API over drawing, power, networking, storage and sensors. Apps are sandboxed with hard CPU-fuel and memory budgets. |
+
+## 2. Target hardware
+
+Seeed Studio reTerminal Sticky (SKU 100056818), verified against the official
+hardware overview, the `Seeed-Projects/OSHW-reTerminal-Sticky` repository and
+the community development guides (Nov 2026):
+
+| Subsystem | Details |
+| --- | --- |
+| SoC | ESP32-S3, dual-core Xtensa LX7 @ 240 MHz |
+| Memory | 32 MB QSPI flash, 8 MB octal PSRAM @ 80 MHz |
+| Display | 3.97" e-paper, 800×480, 235 ppi, 4-level grayscale. Controller is **SSD1677 or SSD2677** (production changed mid-2026; firmware must auto-probe) |
+| Touch | GT911 capacitive controller (typically 0x5D/0x14), dedicated I²C bus |
+| Sensors | SHT40 temp/humidity (0x44), LSM6DS3TR-C 6-axis IMU (0x6A), PCF8563 RTC (0x51) |
+| Power | 750 mAh Li-ion, BQ27220 fuel gauge (0x55), BQ25616 charger |
+| Audio | PDM microphone, PWM buzzer |
+| Storage | microSD, **shares the SPI2 bus with the display** |
+| Wireless | 2.4 GHz Wi-Fi 4, BLE 5.0 |
+| Inputs | 3 buttons: AI/Power (GPIO4), UP (GPIO5), DOWN (GPIO6), active low |
+| USB | USB-C via CH343P UART bridge (serial console + flashing) |
+
+### Pin map
+
+| Bus | Signals |
+| --- | --- |
+| Display SPI2 | SCK 13, MOSI 14, CS 15, DC 16, RST 17, BUSY 18, EN 47 |
+| microSD SPI2 (shared) | CS 8, MISO 12, card power EN 10, detect 11 |
+| Touch I²C0 | SDA 3, SCL 2, INT 21, RST 41, EN 42 |
+| Sensor I²C1 | SDA 1, SCL 0; IMU INT 7 |
+| Mic PDM | CLK 19, DATA 20 |
+| Buzzer | PWM 48 |
+| Power tree | main-power hold 45, power lock 46, charger EN 39 (active low), VIN detect 9 |
+| UART | TX 43, RX 44 (to CH343P) |
+
+Reference material for driver bring-up: `Seeed-Projects/OSHW-reTerminal-Sticky`
+(official schematic, ESP-IDF examples with working panel waveforms for both
+controllers), the Seeed sticky docs site, and community pages (OpenELAB guide,
+cagataycali/sticky-the-reterminal). Our drivers are fresh Rust, but panel LUT
+tables and init sequences can be ported from those examples — they are data, and
+they are the single most hardware-fickle part of M1.
+
+## 3. What the hardware dictates
+
+The Sticky is an MCU, not a Linux box. Two properties shape the whole design:
+
+**E-ink inverts the UI model.** A repaint is an expensive, visible, physical
+event (~260 ms to ~1.5 s), not a frame in a loop. The screen *retains* its last
+image with zero power. So Minios has no render loop at all. Apps draw "cards"
+into a canvas and declare themselves dirty; the kernel decides when and how hard
+to repaint: coalescing bursts, choosing full/partial/grayscale modes, and paying
+for a periodic full clear to burn off ghosting. The display policy is an OS
+service, like a window manager crossed with a scheduler.
+
+**Power is a lifecycle, not a battery icon.** The natural session is: wake on
+input → burst of interaction → sleep, leaving the last image on the screen.
+Scheduled content (weather, clock) means the RTC wakes the system, the app
+redraws once, and it sleeps again. Battery life is a function of how many
+refreshes and radios you schedule — so wakeup scheduling is an OS service too,
+not an app free-for-all.
+
+## 4. Architecture
+
+```
+                 ┌────────────────────────────┐
+   apps (Lua) ──▶│ minios-script (VM seam)    │ M3: piccolo backend
+                 └─────────────┬──────────────┘
+                               │ App trait
+                 ┌─────────────▼──────────────┐
+                 │ minios-kernel               │ event loop · refresh policy
+                 │  (no_std + alloc)          │ power state machine · AppCtx
+                 └───────┬──────────────┬─────┘
+                         │              │
+             ┌───────────▼───┐   ┌──────▼─────────┐
+             │ minios-hal    │   │ minios-gfx     │ gray8 canvas · text
+             │ (Hal trait)   │   │ (no_std)       │ Plane2 4-level + dither
+             └───────┬───────┘   └──────▲─────────┘
+                     │                  │
+        ┌────────────▼───────┐  ┌───────┴─────────┐
+        │ firmware/sticky    │  │ minios-eink     │ refresh modes · panel
+        │ esp-hal drivers     │  │ (no_std)        │ command layer (M1)
+        │ (xtensa, own ws)   │  └─────────────────┘
+        └────────────────────┘
+
+        ┌────────────────────┐
+        │ minios-sim (std)   │ host binary; SimDevice implements Hal;
+        │ windowed + headless│ winit + softbuffer window, BMP snapshots
+        └────────────────────┘
+```
+
+Dependency rules:
+
+- `minios-gfx` and `minios-eink` are leaves; they know nothing about anything else.
+- `minios-hal` depends only on `gfx`/`eink` types and defines the *platform seam*.
+- `minios-kernel` depends on `hal`, `gfx`, `eink`. It never touches `esp-hal`.
+- `minios-sim` and `firmware/sticky` each implement `Hal`; nothing depends on them.
+- The device never links `std`; the host never emulates the CPU. The kernel is
+  the same code in both places.
+
+The kernel is deliberately **synchronous**: a priority-free event queue, a timer
+wheel, and cooperative dispatch. No async runtime, no threads in the OS core.
+This keeps the loop deterministic (testable in the headless simulator to the
+millisecond), tiny, and a natural fit for driving Lua coroutines later. The
+ESP32-S3's second core is reserved for the network stack (M4), not the UI.
+
+## 5. E-ink refresh policy (kernel)
+
+Modes, with starting-point durations to be re-measured on real panels in M1:
+
+| Mode | Cost | Use |
+| --- | --- | --- |
+| `FullMono` | ~600 ms | Default repaint; clears ghosting |
+| `FullGray` | ~1.5 s | Content with grayscale/photos |
+| `Partial` | ~260 ms | Fast interactive updates; accumulates ghosting |
+
+Policy (implemented in M0):
+
+1. Apps call `ui.invalidate(mode)`. The kernel notes the request and the
+   *latest* dirty time.
+2. **Quiesce window** (~280 ms): input bursts coalesce into one repaint. Ten
+   taps in a second = one repaint, not ten.
+3. **Ghost budget**: after N partials (6 to start), the kernel silently
+   upgrades the next repaint to `FullMono`, even if the app asked for partial.
+   Apps request; the kernel decides.
+4. First paint after boot is always full.
+5. Dirty-rect partial updates (compare planes, send only the changed window)
+   arrive in M2 — the panel supports partial windows and the kernel already
+   passes a `Rect` through the `Hal` for exactly this reason.
+
+## 6. Power lifecycle (kernel)
+
+```
+        input / wake                 idle timeout (12 s, tunable)
+Awake ─────────────────▶ handles events ───────────────▶ Asleep
+  ▲                                                       │
+  └────────── touch / button / RTC alarm (M2) ◀───────────┘
+```
+
+- `Hal::enter_sleep` is the device hook. On hardware, M1 uses **light sleep**
+  (RAM retained, GPIO wake on touch INT/buttons/timer — the event loop simply
+  resumes). M2 moves scheduled-idle to **deep sleep** (wake = reboot; kernel
+  rehydrates from RTC + flash, e-ink still shows the last image, so the user
+  never sees a boot).
+- The e-ink panel holding content costs nothing; "always-on display" is the
+  *default state of an idle Minios device*, not a feature flag.
+- `Battery` (percent, charging, mV from the BQ27220) is first-class in every
+  app's render context, and the launcher shows it, because it is the budget
+  every app spends.
+
+Battery targets from Seeed: ~1 week typical use; "several months" static
+saver mode. The simulator's job is to keep us honest about both.
+
+## 7. Simulator (`minios-sim`)
+
+The "virtualized device": the *same kernel and app code*, with `SimDevice`
+implementing `Hal`.
+
+**Windowed mode** — a winit window draws the 800×480 panel plus a control rail
+with the three physical buttons (clickable), battery %, and sleep state.
+Mouse = touch. Keyboard:
+
+| Key | Action |
+| --- | --- |
+| click panel | touch |
+| click UP / AI / DOWN | physical buttons |
+| arrows / space | UP / DOWN / AI |
+| 1–9, 0 | battery 10–100 % |
+| c | toggle charging |
+| s | BMP snapshot |
+| q / Esc | quit |
+
+**E-paper physics model**: full refreshes settle to the exact target; partial
+refreshes migrate only ~80 % toward the target, leaving realistic ghost residue.
+Ghosting becomes visible in the simulator the same way it appears on hardware —
+the point is that apps and refresh policy get judged against it from day one.
+
+**Headless mode** (`--headless`): the wall clock is replaced by a deterministic
+virtual clock advanced by the test script; the pipeline runs boot → tap →
+grayscale request → sleep → wake, writing BMP snapshots at each stage and
+asserting the refresh count. This exact script runs in `cargo test` as the
+scaffold's end-to-end regression.
+
+Roadmap for the sim: battery drain model with per-mode current draws (→ mAh
+estimate per scripted session), virtual Wi-Fi networks, sensor value injection,
+fault injection (SD removal, radio drop, storage full), and record/replay of
+real input sessions.
+
+## 8. Scripting engine — decision record
+
+Requirements: bare metal (`no_std`) + exclusively Rust + runs untrusted,
+user-installable apps.
+
+| Option | Verdict |
+| --- | --- |
+| `mlua` (PUC Lua 5.4 in C) | **Not viable bare-metal.** mlua's `no_std` support has been an open issue since 2021 (still open as of Mar 2026); C Lua needs a hosted libc. It pairs only with the ESP-IDF/FreeRTOS (std) path, which puts our OS on top of someone else's C platform — and Espressif has moved their std crates to community support. |
+| Hand-rolled mini-Lua | Purest, but months of language work and subtle-bug risk before a single app runs. Rejected; revisit only if piccolo collapses. |
+| **`piccolo`** | **Chosen for M3.** Pure-Rust, stackless Lua 5.4-compatible VM. Revived 2025, actively developed through 2026 (string patterns, `format`, coroutines, metatables, goto all landed). Sandbox-first by design: `Executor` **fuel** bounds CPU per callback and the GC tracks heap, giving us the OS-level budgets Lua never had. Real-world signal: the Lux package manager adopted it in 2026 to run untrusted rockspecs with >99 % luarocks compatibility. |
+
+Risks and mitigations:
+
+- **`no_std` is not merged upstream.** Two working patch sets exist
+  (kyren/piccolo#113 by a collaborator, #136 by the Firefly Zero developer,
+  both referencing working builds). M3 = vendor a patched fork into
+  `third_party/` (or a maintained fork if one emerges) and run *that same fork*
+  on the host too, so sim and device share one VM. The no_std PRs already move
+  `io`/`os` stdlib behind features we want off anyway — a sandbox plus.
+- **Pre-1.0 API churn** → the `minios-script` seam (below) contains the blast
+  radius; only one crate ever names a VM type.
+- **Float/math gaps in `no_std`** → `libm` if apps need it; `math.random` gets a
+  getrandom custom backend seeded from the ESP32-S3 RNG.
+- **Performance** on a 240 MHz LX7: fine for card-sized apps; fuel budgets mean
+  a runaway app gets paused, not the OS.
+
+**The seam** (`minios-script`): `ScriptVm` (load package, sandbox budget),
+`Budget { fuel, heap_bytes }`, `Manifest`. A `LuaApp` adapter will implement the
+kernel's `App` trait on top of the VM, so the kernel never knows what language
+apps are written in. If mlua ever ships `no_std`, swapping backends is one crate.
+
+## 9. Lua app API (draft for M3)
+
+Modules, each granted per the manifest's `uses` list:
+
+| Module | Surface |
+| --- | --- |
+| `ui` | canvas ctx: `clear`, `text`, `line`, `rect`, `roundrect`, `circle`, `image`; `ui.invalidate("partial"/"full"/"gray")` |
+| `sys` | `battery()`, `now()`, `wake_reason()`, `sleep_after(ms)`, `device()` |
+| `input` | `on.touch(fn)`, `on.button(fn)`, gesture helpers |
+| `net` | `scan()`, `join_saved()`, `get/get_json/post(...)` — yield-style async |
+| `store` | namespaced `get/set/del` KV, `read(asset)` from own package |
+| `timer` | `after(ms, fn)`, `every(ms, fn)` — merged into the OS wake scheduler |
+| `sensors` | `env()` (SHT40), IMU orientation/tap events |
+| `sound` | buzzer patterns |
+
+Lifecycle: the OS calls `on.wake(reason)`, `on.event(e)`, `on.render(ctx)` and
+enforces budgets per call. Blocking APIs (`net.get_json`) yield via coroutines
+and look synchronous to the app — the classic Lua pattern, and the reason
+coroutine support in the VM is non-negotiable.
+
+Example app:
+
+```lua
+-- manifest.lua
+return {
+  id      = "studio.example.weather",
+  name    = "Weather",
+  version = "0.1.0",
+  api     = 1,
+  entry   = "main.lua",
+  uses    = { "net.http", "rtc" },
+  wake    = { every = 30 * 60 },
+}
+
+-- main.lua
+local ui, sys = require("ui"), require("sys")
+local weather = {}
+
+function on.wake(reason)
+  weather = sys.get_json("http://192.168.1.10/weather") or weather
+  ui.invalidate("full")
+  sys.sleep_after(30 * 60 * 1000)
+end
+
+function on.render(c)
+  c:clear("white")
+  c:text(24, 24, weather.place or "…", "black", 3)
+  c:text(24, 80, string.format("%.0f°", weather.temp_c or 0), "black", 6)
+end
+```
+
+Sandbox rules: no `io`, `os`, `debug`; `require` limited to the blessed modules
+and the app's own package; per-app storage namespace; per-call fuel and heap
+caps; render deadline. An app that blows a budget is killed and an error card is
+shown — the OS never hangs.
+
+## 10. Packaging and distribution
+
+A `.minapp` is a ZIP (stored or deflate — read via pure-Rust `miniz_oxide`):
+`manifest.lua`, `main.lua`, `assets/*`, optional `icon.png`.
+
+Phone-free sideloading paths, in order:
+
+1. **microSD** (M5): drop `.minapp` files on a card; on boot the launcher scans
+   `/apps`, shows an install screen with the permission list from the manifest,
+   and installs into internal flash. The card reader shares SPI2 with the panel —
+   the HAL owns the bus and arbitrates (SD traffic rides in panel BUSY windows).
+2. **LAN upload** (M5+): while docked/charging on Wi-Fi, a tiny HTTP upload page
+   served by the device. Still no phone required — any browser on the LAN works,
+   and the device's own screen confirms the install.
+3. **BLE provisioning** — optional, later.
+
+Installed apps live in an **AppFS** partition of the 32 MB flash (simple
+container format, written by us), plus a log-structured KV store for settings
+and per-app state (our own wear-leveled implementation — small, self-contained).
+FAT on microSD via pure-Rust `fatfs`/`embedded-sdmmc` stacks.
+
+## 11. System apps
+
+The launcher, settings, Wi-Fi setup (with the on-screen touch keyboard), clock
+and notes are **Lua system apps on the same public API**, shipped in the image.
+That is the dogfood proof that the API is flexible enough for real UI work.
+Rust keeps only what must never fail: boot splash, panic/failure card, and the
+kernel services themselves. (Today's `SplashApp` is the interim Rust card until
+M3 stands the Lua runtime up.)
+
+## 12. Roadmap
+
+| Milestone | Scope | Acceptance |
+| --- | --- | --- |
+| **M0 — this scaffold** | Workspace, `hal`/`kernel`/`gfx`/`eink`/`script` seam, simulator (windowed + headless + regression test), firmware skeleton | `cargo run -p minios-sim -- --headless` produces 4 BMP snapshots; `cargo test` passes; interactive card works in windowed sim |
+| **M1 — device bring-up** | espup toolchain; `esp-hal` init + PSRAM heap; SSD1677/SSD2677 probe + waveforms; GT911 touch; buttons; BQ27220; serial log | Splash card on real hardware; all three refresh modes; touch + buttons alive; battery % real |
+| **M2 — OS core** | Light/deep sleep with wake rehydration; RTC alarms; KV store in flash; dirty-rect partials; ghost-recovery tuning; microSD mount | Survives unplug/replug cycle; scheduled wake redraws clock card; measured battery life in sim model matches rough device estimate |
+| **M3 — scripting** | Vendored piccolo (no_std patch set); `ScriptVm` backend; budgets; port splash + launcher + settings to Lua | Lua app renders on device; a runaway Lua app is killed without harming the OS |
+| **M4 — networking** | `esp-radio` STA; Wi-Fi setup app with touch keyboard; HTTP client (+TLS decision); weather sample app; LAN wake jobs | Device joins WPA2 network entirely from its screen; scheduled fetch + sleep works end to end |
+| **M5 — packaging/store** | `.minapp` zip; AppFS; microSD install flow + permission screens; LAN upload; OTA self-update (signed) | Install/uninstall entirely on-device; OS self-update rollback works |
+| **M6 — polish** | Buzzer + PDM mic APIs, IMU gestures, BLE, battery-saver mode, ULP wake experiments, gallery-quality system apps | — |
+
+## 13. Risk register
+
+| Risk | Severity | Mitigation |
+| --- | --- | --- |
+| Panel waveform/LUT port (two controller variants) | High (M1 blocker) | Port LUT tables from Seeed's ESP-IDF examples; auto-probe like their firmware; test matrix both panels |
+| piccolo `no_std` patches unmerged | Medium | Vendored fork in `third_party/`; both #113 and #136 exist as working patch sets; same fork on host sim |
+| esp-radio memory pressure (internal SRAM) | Medium | Budget internal SRAM for radio first; Lua heap + canvas live in PSRAM (8 MB is roomy); measure in M4 |
+| Shared SPI2 (SD vs panel) | Medium | HAL owns the bus; SD reads scheduled into panel BUSY waits; M2 |
+| GT911 quirks (address strap, reset sequencing) | Low | Known-good init from Seeed examples; verify on unit |
+| HTTPS for real-world APIs | Medium | `embedded-tls` (pure Rust, TLS 1.3) in M4; plain HTTP for LAN first |
+| Untrusted app DoS | Low (by design) | piccolo fuel + heap caps; render deadlines; kill-not-hang |
+
+## 14. Repository layout and commands
+
+```
+crates/
+  minios-gfx/      gray8 canvas, shapes, text, 4-level dither (no_std)
+  minios-eink/     refresh modes, panel policy constants (no_std)
+  minios-hal/      the Hal seam + event/battery types (no_std)
+  minios-kernel/   event loop, refresh policy, power FSM, App trait, SplashApp
+  minios-script/   VM seam: ScriptVm, Manifest, Budget (backend in M3)
+  minios-sim/      host virtual device (windowed + headless + tests)
+firmware/sticky/   esp-hal binary crate, own workspace (xtensa, M1)
+docs/DESIGN.md     this document
+```
+
+```sh
+cargo run -p minios-sim                       # windowed virtual device
+cargo run -p minios-sim -- --headless         # scripted run, BMP snapshots
+cargo test --workspace                        # includes the sim regression
+
+# device (M1, requires espup + espflash):
+cd firmware/sticky
+espup install && . $HOME/export-esp.sh
+cargo build --release
+espflash flash --monitor /dev/ttyUSB0
+```
+
+Window dependencies (winit/softbuffer) are behind the default `window` feature;
+build with `--no-default-features` on headless CI hosts.

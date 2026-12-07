@@ -1,0 +1,8 @@
+[package]
+name = "minios-gfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+font8x8.workspace = true
