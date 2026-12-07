@@ -261,6 +261,47 @@ The scaffold runs real Lua apps in the simulator via `minios-script`'s
   **dot** calls on modules (`ui.invalidate("gray")`, `sys.battery_percent()`
   do not).
 
+### TrueType text (shipped)
+
+`minios-gfx` embeds no font policy of its own; the host supplies a `FontSet`
+(regular + bold). Text rendering is `ab_glyph` (pure Rust, `no_std` + `libm`):
+TrueType outlines → per-pixel coverage → **alpha-blended into the gray8
+canvas**, so glyph edges carry intermediate grays that the Bayer quantizer maps
+to the panel's 4 levels. On the 235 ppi e-ink this reads as smooth, non-blocky
+text — verified in the sim snapshots by checking for intermediate-gray edge
+coverage. Assets: Fira Sans Regular/Bold (OFL) in `assets/fonts/`.
+
+Lua surface:
+
+- `c:text(x, y, str, color, size, style?)` — `size` is the **line height in
+  pixels**, `y` is the top of the line box, `style` is `"regular"` or `"bold"`.
+- `ui.text_width(str, size, style?)` and `ui.text_height(size)` — real font
+  metrics, so apps and the kit can measure, wrap, center and clip.
+- The bitmap `font8x8` remains for the kernel's panic-grade fallback card.
+
+### Component kit (`apps/lib/kit.lua`, shipped)
+
+Apps build UI from widgets instead of hand-placing text. Every widget has the
+same contract: `:measure(width) -> height`, `:draw(c, x, y, width)`, and
+`:hit(x, y) -> id|nil` — widgets remember their absolute rect at draw time, so
+after a render the hit map is valid (the e-ink retained-image model). The kit
+is itself a Lua chunk the host runs in each app's VM (global `kit`), built
+entirely on the public `c:`/`ui.`/`sys.` API — proof that third-party apps can
+build real UI.
+
+Widgets: `label` (wraps, aligns), `button` (bordered, hit ids), `bar`
+(progress), `rule`, `spacer`, `row` (fixed-width children + flex shares),
+`column` (padding, gaps), `list` (rows with sub-labels, enabled/disabled).
+
+### System shell (`apps/shell`, shipped)
+
+The simulator now boots a real shell instead of the placeholder card:
+home (clock, battery bar, status, nav buttons), apps (list with real and
+not-yet-shipped entries), settings (session toggles — persistence lands with
+the M2 kv store), about (live kernel stats). UP/DOWN cycle pages, taps hit
+kit widgets, AI forces a grayscale repaint, idle → sleep → wake returns home.
+The minimal `apps/launcher` remains as the smallest-possible example app.
+
 ## 9. Lua app API (draft for M3)
 
 Modules, each granted per the manifest's `uses` list:
@@ -317,15 +358,18 @@ and the app's own package; per-app storage namespace; per-call fuel and heap
 caps; render deadline. An app that blows a budget is killed and an error card is
 shown — the OS never hangs.
 
-Implemented today (`apps/launcher` runs on it): `on.render(c)` with `c:clear`,
+Implemented today (`apps/shell` runs on it): `on.render(c)` with `c:clear`,
 `c:line`, `c:rect_fill`, `c:rect_stroke`, `c:circle_fill`, `c:circle_stroke`,
-`c:text`; `ui.invalidate("partial"/"full"/"gray")`, `ui.width`, `ui.height`;
-`sys.battery_percent`, `sys.battery_charging`, `sys.uptime_s`,
-`sys.sleep_in_s`, `sys.refreshes`, `sys.partials_since_full`, `sys.last_mode`,
-`sys.last_refresh_ms`; handlers `on.touch(x, y, phase)`,
-`on.button(name, down)`, `on.wake(reason)`, `on.render(c)`; manifest fields
-`id`, `name`, `version`, `entry`, `uses`. Roundrect, images, `net`, `store`,
-`timer`, `sensors` and `sound` land with their milestones.
+`c:text(x, y, str, color, size, style?)` (TrueType via `ab_glyph`);
+`ui.invalidate("partial"/"full"/"gray")`, `ui.width()`, `ui.height()`,
+`ui.text_width`, `ui.text_height`; `sys.battery_percent`,
+`sys.battery_charging`, `sys.uptime_s`, `sys.sleep_in_s`, `sys.refreshes`,
+`sys.partials_since_full`, `sys.last_mode`, `sys.last_refresh_ms`,
+`sys.clock_s`; handlers `on.touch(x, y, phase)`, `on.button(name, down)`,
+`on.wake(reason)`, `on.render(c)`; manifest fields `id`, `name`, `version`,
+`entry`, `uses`. The component kit (`kit`) ships as a global library.
+Roundrect, images, `net`, `store`, `timer`, `sensors` and `sound` land with
+their milestones.
 
 ## 10. Packaging and distribution
 
@@ -366,6 +410,7 @@ M3 stands the Lua runtime up.)
 | **M2 — OS core** | Light/deep sleep with wake rehydration; RTC alarms; KV store in flash; dirty-rect partials; ghost-recovery tuning; microSD mount | Survives unplug/replug cycle; scheduled wake redraws clock card; measured battery life in sim model matches rough device estimate |
 | **M3 — scripting** | Vendored piccolo (no_std patch set); `ScriptVm` backend; budgets; port splash + launcher + settings to Lua | Lua app renders on device; a runaway Lua app is killed without harming the OS |
 | **M3-early — done** | Host backend on crates.io piccolo 0.3.3: `LuaApp`, sandboxed stdlib, draw-command budget, error card, `apps/launcher` Lua system app, Lua end-to-end sim regression | ✅ the simulator boots a Lua launcher; kill/budget paths tested |
+| **Shell & kit — done** | TrueType rendering (ab_glyph, alpha-blended, dithered), `apps/lib/kit.lua` component kit, `apps/shell` system shell with home/apps/settings/about | ✅ shell pipeline regression; AA edge coverage verified in snapshots |
 | **M4 — networking** | `esp-radio` STA; Wi-Fi setup app with touch keyboard; HTTP client (+TLS decision); weather sample app; LAN wake jobs | Device joins WPA2 network entirely from its screen; scheduled fetch + sleep works end to end |
 | **M5 — packaging/store** | `.minapp` zip; AppFS; microSD install flow + permission screens; LAN upload; OTA self-update (signed) | Install/uninstall entirely on-device; OS self-update rollback works |
 | **M6 — polish** | Buzzer + PDM mic APIs, IMU gestures, BLE, battery-saver mode, ULP wake experiments, gallery-quality system apps | — |
@@ -386,7 +431,7 @@ M3 stands the Lua runtime up.)
 
 ```
 crates/
-  minios-gfx/      gray8 canvas, shapes, text, 4-level dither (no_std)
+  minios-gfx/      gray8 canvas, shapes, TrueType text, 4-level dither (no_std)
   minios-eink/     refresh modes, panel policy constants (no_std)
   minios-hal/      the Hal seam + event/battery types (no_std)
   minios-kernel/   event loop, refresh policy, power FSM, App trait, SplashApp
@@ -394,7 +439,11 @@ crates/
                    LuaApp, the kernel::App adapter and the error card
   minios-sim/      host virtual device (windowed + headless + tests)
 apps/
-  launcher/        the Lua system app the simulator boots
+  lib/kit.lua      component kit: label, button, bar, rule, spacer, row,
+                   column, list — measure / draw / hit
+  shell/           the system shell (home, apps, settings, about)
+  launcher/        the minimal example app
+assets/fonts/      Fira Sans Regular/Bold (OFL)
 firmware/sticky/   esp-hal binary crate, own workspace (xtensa, M1)
 docs/DESIGN.md     this document
 ```

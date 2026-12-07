@@ -7,19 +7,24 @@ an ESP32-S3 with an 800×480 touch e-ink display. Rust core from the reset vecto
 Read the design first: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ```sh
-cargo run -p minios-sim                    # windowed virtual device, boots the Lua launcher
-cargo run -p minios-sim -- --headless      # scripted run + BMP snapshots
-cargo test --workspace                     # end-to-end sim regressions (Rust + Lua apps)
+cargo run -p minios-sim                    # windowed virtual device, boots the Lua shell
+cargo run -p minios-sim -- --headless      # scripted shell run + BMP snapshots
+cargo test --workspace                     # end-to-end sim regressions (Rust + Lua + shell)
 ```
 
-The launcher itself is a Lua system app — see `apps/launcher/main.lua`. It draws
-with the same API third-party apps will use (`on.render(c)`, `ui.invalidate`,
-`sys.*`), sandboxed with a draw-command budget: if an app misbehaves, it dies
-and the OS shows an error card.
+The **system shell** (`apps/shell`) is a Lua app built on the component kit
+(`apps/lib/kit.lua` — labels, buttons, rows, lists, bars with measure/draw/hit),
+the same way third-party apps will be built. Text renders from TrueType
+(Fira Sans via pure-Rust `ab_glyph`), alpha-blended into the grayscale canvas so
+edges dither smoothly on the 4-level e-ink panel.
 
-In the simulator window: click the panel to touch, click the UP/AI/DOWN rail
-buttons, arrows/space for buttons, `1`–`0` sets battery, `c` toggles charging,
-`s` saves a snapshot, `q` quits.
+The minimal `apps/launcher` shows the smallest possible app (~40 lines of Lua).
+Everything an app can do — including misbehave — is sandboxed: exceed your
+draw budget or throw, and the OS kills you and shows an error card.
+
+In the simulator window: click the panel to touch (taps hit kit widgets),
+click the UP/AI/DOWN rail buttons, arrows/space for buttons, `1`–`0` sets
+battery, `c` toggles charging, `s` saves a snapshot, `q` quits.
 
 The device firmware lives in `firmware/sticky` (own Cargo workspace, xtensa
 target). Bring-up is milestone M1 in the roadmap; the host-side simulator is

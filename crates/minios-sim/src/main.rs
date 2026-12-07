@@ -16,8 +16,10 @@ fn main() {
         };
         let summary = if args.iter().any(|a| a == "rust") {
             script::boot_tap_wake(&out_dir)
-        } else {
+        } else if args.iter().any(|a| a == "lua") {
             script::boot_tap_wake_lua(&out_dir)
+        } else {
+            script::boot_shell(&out_dir)
         };
         for path in &summary.snapshots {
             println!("snapshot: {}", path.display());

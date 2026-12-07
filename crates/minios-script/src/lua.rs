@@ -4,16 +4,19 @@ use std::rc::Rc;
 use alloc::{format, string::String, string::ToString, vec, vec::Vec};
 
 use minios_eink::RefreshMode;
-use minios_gfx::{Canvas, DrawCmd, BLACK, GRAY, WHITE};
+use minios_gfx::{Canvas, DrawCmd, Font, FontSet, BLACK, GRAY, WHITE};
 use minios_hal::{Button, Event, TouchPhase, WakeReason};
 use minios_kernel::{App, AppOut, Ctx};
 
 use piccolo::{
     Callback, CallbackReturn, Closure, Context, Error as LuaError, Executor, Function, IntoValue,
-    Lua, StashedExecutor, StashedTable, Table, Value, Variadic,
+    Lua, Stack, StashedExecutor, StashedTable, Table, Value, Variadic,
 };
 
 use crate::{Budget, Manifest, ScriptError};
+
+const CLOCK_BASE_S: u64 = 10 * 3600 + 8 * 60;
+const SECONDS_PER_DAY: u64 = 86_400;
 
 type DrawList = Rc<RefCell<Vec<DrawCmd>>>;
 
@@ -33,6 +36,15 @@ struct SysState {
     partials_since_full: u32,
     last_mode: RefreshMode,
     last_refresh_ms: u32,
+    clock_s: u32,
+}
+
+pub struct AppEnv {
+    pub kit_src: &'static str,
+    pub fonts: FontSet,
+    pub screen_w: u16,
+    pub screen_h: u16,
+    pub budget: Budget,
 }
 
 pub struct LuaApp {
@@ -42,18 +54,20 @@ pub struct LuaApp {
     ui_state: Rc<RefCell<UiState>>,
     sys_state: Rc<RefCell<SysState>>,
     budget: Budget,
+    fonts: FontSet,
     failed: Option<String>,
     manifest: Manifest,
 }
 
 impl LuaApp {
-    pub fn new(
-        manifest_src: &str,
-        entry_src: &str,
-        screen_w: u16,
-        screen_h: u16,
-        budget: Budget,
-    ) -> Result<Self, ScriptError> {
+    pub fn new(manifest_src: &str, entry_src: &str, env: AppEnv) -> Result<Self, ScriptError> {
+        let AppEnv {
+            kit_src,
+            fonts,
+            screen_w,
+            screen_h,
+            budget,
+        } = env;
         let mut lua = Lua::core();
         let ui_state = Rc::new(RefCell::new(UiState {
             dirty: false,
@@ -68,15 +82,18 @@ impl LuaApp {
             partials_since_full: 0,
             last_mode: RefreshMode::Partial,
             last_refresh_ms: 0,
+            clock_s: CLOCK_BASE_S as u32,
         }));
 
         let (executor, on) = {
             let ui = ui_state.clone();
             let sys = sys_state.clone();
+            let fonts_for_modules = fonts.clone();
             let manifest_src = String::from(manifest_src);
             let armed = lua.enter(|ctx| {
                 (|| {
-                    let ui_module = build_ui_module(ctx, ui, screen_w, screen_h);
+                    let ui_module =
+                        build_ui_module(ctx, ui, fonts_for_modules, screen_w, screen_h);
                     let sys_module = build_sys_module(ctx, sys);
                     install_global(ctx, "ui", ui_module)?;
                     install_global(ctx, "sys", sys_module)?;
@@ -94,6 +111,20 @@ impl LuaApp {
         };
 
         let manifest = read_manifest(&mut lua)?;
+
+        if !kit_src.is_empty() {
+            let armed: Result<(), ScriptError> = lua.enter(|ctx| {
+                (|| {
+                    let closure = Closure::load(ctx, Some("kit.lua"), kit_src.as_bytes())
+                        .map_err(|_| ScriptError::Syntax("kit.lua parse error".into()))?;
+                    ctx.fetch(&executor).restart(ctx, closure.into(), ());
+                    Ok(())
+                })()
+            });
+            armed?;
+            lua.execute::<()>(&executor)
+                .map_err(|e| ScriptError::Runtime(e.to_string()))?;
+        }
 
         let armed: Result<(), ScriptError> = lua.enter(|ctx| {
             (|| {
@@ -114,6 +145,7 @@ impl LuaApp {
             ui_state,
             sys_state,
             budget,
+            fonts,
             failed: None,
             manifest,
         })
@@ -164,6 +196,7 @@ impl LuaApp {
             executor,
             on,
             budget,
+            fonts,
             ..
         } = self;
         let armed: Result<bool, ScriptError> = lua.enter(|ctx| {
@@ -177,7 +210,7 @@ impl LuaApp {
                         ))
                     }
                 };
-                let ctx_module = build_ctx_module(ctx, list, budget.draw_commands);
+                let ctx_module = build_ctx_module(ctx, list, budget.draw_commands, fonts);
                 ctx.fetch(executor).restart(ctx, function, (ctx_module,));
                 Ok(true)
             })()
@@ -232,14 +265,18 @@ impl App for LuaApp {
 
     fn render(&mut self, canvas: &mut Canvas, ctx: &Ctx) {
         if let Some(message) = &self.failed {
-            draw_error_card(canvas, message);
+            draw_error_card(canvas, message, &self.fonts);
             return;
         }
         *self.sys_state.borrow_mut() = sys_from_ctx(ctx);
         let list: DrawList = Rc::new(RefCell::new(Vec::new()));
         if let Err(e) = self.render_call(list.clone()) {
             self.fail(e);
-            draw_error_card(canvas, self.failed.as_deref().unwrap_or("unknown"));
+            draw_error_card(
+                canvas,
+                self.failed.as_deref().unwrap_or("unknown"),
+                &self.fonts,
+            );
             return;
         }
         let cmds = list.borrow();
@@ -352,12 +389,23 @@ fn required_field<'gc>(
 fn build_ui_module<'gc>(
     ctx: Context<'gc>,
     state: Rc<RefCell<UiState>>,
+    fonts: FontSet,
     screen_w: u16,
     screen_h: u16,
 ) -> Table<'gc> {
     let ui = Table::new(&ctx);
-    let _ = ui.set(ctx, "width", screen_w as i64);
-    let _ = ui.set(ctx, "height", screen_h as i64);
+    let width = Callback::from_fn(&ctx, move |ctx, _exec, mut stack| {
+        stack.clear();
+        stack.replace(ctx, screen_w as i64);
+        Ok(CallbackReturn::Return)
+    });
+    let _ = ui.set(ctx, "width", Value::Function(width.into()));
+    let height = Callback::from_fn(&ctx, move |ctx, _exec, mut stack| {
+        stack.clear();
+        stack.replace(ctx, screen_h as i64);
+        Ok(CallbackReturn::Return)
+    });
+    let _ = ui.set(ctx, "height", Value::Function(height.into()));
     let invalidate = Callback::from_fn(&ctx, move |ctx, _exec, mut stack| {
         let (mode,): (String,) = stack.consume(ctx)?;
         let mode = match mode.as_str() {
@@ -376,6 +424,26 @@ fn build_ui_module<'gc>(
         Ok(CallbackReturn::Return)
     });
     let _ = ui.set(ctx, "invalidate", Value::Function(invalidate.into()));
+
+    let fonts_for_width = fonts.clone();
+    let text_width = Callback::from_fn(&ctx, move |ctx, _exec, mut stack| {
+        let s = pop_string(ctx, &mut stack, "ui.text_width")?;
+        let size = pop_number(ctx, &mut stack, "ui.text_width")?;
+        let font = pop_style_font(ctx, &mut stack, &fonts_for_width)?;
+        stack.clear();
+        stack.replace(ctx, font.text_width(&s, size as f32) as f64);
+        Ok(CallbackReturn::Return)
+    });
+    let _ = ui.set(ctx, "text_width", Value::Function(text_width.into()));
+
+    let fonts_for_height = fonts;
+    let text_height = Callback::from_fn(&ctx, move |ctx, _exec, mut stack| {
+        let size = pop_number(ctx, &mut stack, "ui.text_height")?;
+        stack.clear();
+        stack.replace(ctx, fonts_for_height.regular.line_height(size as f32) as f64);
+        Ok(CallbackReturn::Return)
+    });
+    let _ = ui.set(ctx, "text_height", Value::Function(text_height.into()));
     ui
 }
 
@@ -465,10 +533,21 @@ fn build_sys_module<'gc>(ctx: Context<'gc>, state: Rc<RefCell<SysState>>) -> Tab
         "last_refresh_ms",
         Value::Function(sys_i64_getter(ctx, s, |st| st.last_refresh_ms as i64).into()),
     );
+    let s = state.clone();
+    let _ = sys.set(
+        ctx,
+        "clock_s",
+        Value::Function(sys_i64_getter(ctx, s, |st| st.clock_s as i64).into()),
+    );
     sys
 }
 
-fn build_ctx_module<'gc>(ctx: Context<'gc>, list: DrawList, cap: usize) -> Table<'gc> {
+fn build_ctx_module<'gc>(
+    ctx: Context<'gc>,
+    list: DrawList,
+    cap: usize,
+    fonts: &FontSet,
+) -> Table<'gc> {
     let module = Table::new(&ctx);
 
     let l = list.clone();
@@ -574,9 +653,15 @@ fn build_ctx_module<'gc>(ctx: Context<'gc>, list: DrawList, cap: usize) -> Table
     let _ = module.set(ctx, "circle_stroke", Value::Function(circle_stroke.into()));
 
     let l = list.clone();
+    let fonts_for_text = fonts.clone();
     let text = Callback::from_fn(&ctx, move |ctx, _exec, mut stack| {
-        let (_, x, y, s, color, scale): (Value, i64, i64, String, String, i64) =
-            stack.consume(ctx)?;
+        stack.pop_front();
+        let x = pop_number(ctx, &mut stack, "text x")?;
+        let y = pop_number(ctx, &mut stack, "text y")?;
+        let s = pop_string(ctx, &mut stack, "text content")?;
+        let color = pop_string(ctx, &mut stack, "text color")?;
+        let size = pop_number(ctx, &mut stack, "text size")?;
+        let font = pop_style_font(ctx, &mut stack, &fonts_for_text)?;
         let gray = color_value(ctx, &color)?;
         push_cmd(
             ctx,
@@ -587,7 +672,8 @@ fn build_ctx_module<'gc>(ctx: Context<'gc>, list: DrawList, cap: usize) -> Table
                 y: y as i32,
                 text: s,
                 gray,
-                scale: scale as i32,
+                size: size as i32,
+                font,
             },
         )
     });
@@ -631,7 +717,43 @@ fn sys_from_ctx(ctx: &Ctx) -> SysState {
         partials_since_full: ctx.partials_since_full,
         last_mode: ctx.last_mode,
         last_refresh_ms: ctx.last_refresh_ms,
+        clock_s: ((CLOCK_BASE_S + ctx.now_ms / 1000) % SECONDS_PER_DAY) as u32,
     }
+}
+
+fn pop_string<'gc>(
+    ctx: Context<'gc>,
+    stack: &mut Stack<'gc, '_>,
+    what: &str,
+) -> Result<String, LuaError<'gc>> {
+    match stack.pop_front() {
+        Value::String(s) => Ok(s.to_str_lossy().into_owned()),
+        _ => Err(format!("minios: {what} expects a string").into_value(ctx).into()),
+    }
+}
+
+fn pop_number<'gc>(
+    ctx: Context<'gc>,
+    stack: &mut Stack<'gc, '_>,
+    what: &str,
+) -> Result<f64, LuaError<'gc>> {
+    match stack.pop_front() {
+        Value::Integer(i) => Ok(i as f64),
+        Value::Number(n) => Ok(n),
+        _ => Err(format!("minios: {what} expects a number").into_value(ctx).into()),
+    }
+}
+
+fn pop_style_font<'gc>(
+    _ctx: Context<'gc>,
+    stack: &mut Stack<'gc, '_>,
+    fonts: &FontSet,
+) -> Result<Font, LuaError<'gc>> {
+    let font = match stack.pop_front() {
+        Value::String(s) if s.to_str_lossy() == "bold" => fonts.bold.clone(),
+        _ => fonts.regular.clone(),
+    };
+    Ok(font)
 }
 
 fn touch_phase_str(phase: &TouchPhase) -> &'static str {
@@ -666,16 +788,16 @@ fn refresh_mode_str(mode: RefreshMode) -> &'static str {
     }
 }
 
-fn draw_error_card(canvas: &mut Canvas, message: &str) {
+fn draw_error_card(canvas: &mut Canvas, message: &str, fonts: &FontSet) {
     canvas.clear(WHITE);
-    canvas.rect_fill(0, 0, canvas.width() as i32, 8, BLACK);
-    canvas.text(24, 24, "App error", BLACK, 4);
-    canvas.text(24, 72, "the app stopped; the os is fine", GRAY, 2);
-    canvas.line(24, 104, canvas.width() as i32 - 24, 104, BLACK);
-    let mut y = 120;
-    for line in wrap_text(message, 46) {
-        canvas.text(24, y, &line, BLACK, 2);
-        y += 24;
+    canvas.rect_fill(0, 0, canvas.width() as i32, 6, BLACK);
+    canvas.text_font(&fonts.bold, 24, 24, "App error", BLACK, 40.0);
+    canvas.text_font(&fonts.regular, 24, 84, "the app stopped; the os is fine", GRAY, 18.0);
+    canvas.line(24, 116, canvas.width() as i32 - 24, 116, BLACK);
+    let mut y = 132;
+    for line in wrap_text(message, 60) {
+        canvas.text_font(&fonts.regular, 24, y, &line, BLACK, 18.0);
+        y += 26;
         if y > 440 {
             break;
         }
@@ -705,6 +827,22 @@ mod tests {
     use super::*;
 
     const MANIFEST: &str = include_str!("../../../apps/launcher/manifest.lua");
+    const KIT: &str = include_str!("../../../apps/lib/kit.lua");
+    const REGULAR_FONT: &[u8] = include_bytes!("../../../assets/fonts/FiraSans-Regular.ttf");
+    const BOLD_FONT: &[u8] = include_bytes!("../../../assets/fonts/FiraSans-Bold.ttf");
+
+    fn test_env() -> AppEnv {
+        AppEnv {
+            kit_src: KIT,
+            fonts: FontSet {
+                regular: Font::from_bytes(REGULAR_FONT).expect("regular font"),
+                bold: Font::from_bytes(BOLD_FONT).expect("bold font"),
+            },
+            screen_w: 800,
+            screen_h: 480,
+            budget: test_budget(),
+        }
+    }
 
     fn test_budget() -> Budget {
         Budget {
@@ -732,17 +870,33 @@ mod tests {
 
     #[test]
     fn loads_manifest() {
-        let app = LuaApp::new(
-            MANIFEST,
-            "function on.render(c) end",
-            800,
-            480,
-            test_budget(),
-        )
-        .unwrap();
+        let app = LuaApp::new(MANIFEST, "function on.render(c) end", test_env()).unwrap();
         assert_eq!(app.manifest().id, "minios.launcher");
         assert_eq!(app.manifest().name, "Launcher");
         assert_eq!(app.manifest().uses.len(), 2);
+    }
+
+    #[test]
+    fn clock_advances_with_uptime() {
+        let entry = "function on.render(c) c:text(0, 0, \"\" .. sys.clock_s(), \"black\", 20) end";
+        let mut app = LuaApp::new(MANIFEST, entry, test_env()).unwrap();
+        let mut early = Canvas::new(400, 60);
+        let mut late = Canvas::new(400, 60);
+        let mut ctx = test_ctx();
+        app.render(&mut early, &ctx);
+        assert!(app.failed_message().is_none(), "{:?}", app.failed_message());
+        ctx.now_ms += 3_600_000;
+        app.render(&mut late, &ctx);
+        let mut differs = false;
+        'outer: for y in 0..40 {
+            for x in 0..400 {
+                if early.get(x, y) != late.get(x, y) {
+                    differs = true;
+                    break 'outer;
+                }
+            }
+        }
+        assert!(differs, "an hour of uptime must change the clock text");
     }
 
     #[test]
@@ -752,17 +906,16 @@ mod tests {
             function on.render(c)
               c:clear("black")
               c:rect_fill(10, 10, 5, 5, "white")
-              c:text(20, 20, "hi", "white", 2)
+              c:text(20, 20, "hi", "white", 20)
               drawn = true
             end
         "#;
-        let mut app =
-            LuaApp::new(MANIFEST, entry, 100, 100, test_budget()).unwrap();
+        let mut app = LuaApp::new(MANIFEST, entry, test_env()).unwrap();
         let mut canvas = Canvas::new(100, 100);
         app.render(&mut canvas, &test_ctx());
+        assert!(app.failed_message().is_none(), "{:?}", app.failed_message());
         assert_eq!(canvas.get(0, 0), BLACK);
         assert_eq!(canvas.get(12, 12), WHITE);
-        assert!(app.failed_message().is_none());
     }
 
     #[test]
@@ -779,10 +932,10 @@ mod tests {
             end
             function on.render(c)
               c:clear("white")
-              c:text(0, 0, hits, "black", 1)
+              c:text(0, 0, hits, "black", 16)
             end
         "#;
-        let mut app = LuaApp::new(MANIFEST, entry, 100, 100, test_budget()).unwrap();
+        let mut app = LuaApp::new(MANIFEST, entry, test_env()).unwrap();
         let mut out = AppOut::default();
         let ctx = test_ctx();
         app.on_event(
@@ -816,6 +969,67 @@ mod tests {
     }
 
     #[test]
+    fn kit_button_hit_and_invalidate() {
+        let entry = r#"
+            local page
+            function on.render(c)
+              page = kit.column{
+                pad = 0,
+                children = { kit.button{ text = "Go", id = "go", h = 40 } },
+              }
+              page:measure(ui.width())
+              page:draw(c, 0, 0, ui.width())
+            end
+            function on.touch(x, y, phase)
+              if phase == "up" and page and page:hit(x, y) == "go" then
+                ui.invalidate("partial")
+              end
+            end
+        "#;
+        let mut app = LuaApp::new(MANIFEST, entry, test_env()).unwrap();
+        let ctx = test_ctx();
+        let mut canvas = Canvas::new(800, 480);
+        app.render(&mut canvas, &ctx);
+        assert!(app.failed_message().is_none(), "{:?}", app.failed_message());
+        assert!(canvas.get(5, 20) == WHITE, "button interior should be white");
+        assert!(canvas.get(0, 20) == BLACK, "button border should be inked");
+
+        let mut out = AppOut::default();
+        app.on_event(
+            &Event::Touch {
+                phase: TouchPhase::Up,
+                x: 10,
+                y: 20,
+            },
+            &ctx,
+            &mut out,
+        );
+        assert!(
+            out.dirty,
+            "kit button tap must invalidate; failed: {:?}",
+            app.failed_message()
+        );
+        assert_eq!(out.mode, RefreshMode::Partial);
+    }
+
+    #[test]
+    fn kit_label_wraps_to_width() {
+        let entry = r#"
+            local page
+            function on.render(c)
+              page = kit.label{ text = "the quick brown fox jumps over the lazy dog", size = 18 }
+              page:measure(200)
+              page:draw(c, 0, 0, 200)
+            end
+        "#;
+        let mut app = LuaApp::new(MANIFEST, entry, test_env()).unwrap();
+        let ctx = test_ctx();
+        let mut canvas = Canvas::new(800, 480);
+        app.render(&mut canvas, &ctx);
+        assert!(app.failed_message().is_none(), "{:?}", app.failed_message());
+    }
+
+    #[test]
     fn budget_kills_app_into_error_card() {
         let entry = r#"
             function on.render(c)
@@ -824,12 +1038,11 @@ mod tests {
               end
             end
         "#;
-        let budget = Budget {
-            fuel: 100_000,
-            heap_bytes: 1024 * 1024,
-            draw_commands: 10,
-        };
-        let mut app = LuaApp::new(MANIFEST, entry, 100, 100, budget).unwrap();
+        let mut budget = test_budget();
+        budget.draw_commands = 10;
+        let mut env = test_env();
+        env.budget = budget;
+        let mut app = LuaApp::new(MANIFEST, entry, env).unwrap();
         let mut canvas = Canvas::new(100, 100);
         app.render(&mut canvas, &test_ctx());
         assert!(app.failed_message().is_some());
@@ -840,7 +1053,7 @@ mod tests {
     #[test]
     fn runtime_error_kills_app() {
         let entry = "function on.render(c) boom() end";
-        let mut app = LuaApp::new(MANIFEST, entry, 100, 100, test_budget()).unwrap();
+        let mut app = LuaApp::new(MANIFEST, entry, test_env()).unwrap();
         let mut canvas = Canvas::new(100, 100);
         app.render(&mut canvas, &test_ctx());
         assert!(app.failed_message().is_some());

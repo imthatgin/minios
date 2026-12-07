@@ -6,8 +6,10 @@ use alloc::vec::Vec;
 use font8x8::UnicodeFonts;
 
 pub mod draw;
+pub mod font;
 
 pub use draw::DrawCmd;
+pub use font::{Font, FontSet};
 
 pub const BLACK: u8 = 0x00;
 pub const DARK: u8 = 0x40;
@@ -65,6 +67,17 @@ impl Canvas {
             return;
         }
         self.buf[y as usize * self.w as usize + x as usize] = gray;
+    }
+
+    pub fn blend(&mut self, x: i32, y: i32, gray: u8, alpha: f32) {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || alpha <= 0.0 {
+            return;
+        }
+        let i = y as usize * self.w as usize + x as usize;
+        let bg = self.buf[i] as f32;
+        let fg = gray as f32;
+        let v = bg + (fg - bg) * alpha.min(1.0);
+        self.buf[i] = v.round() as u8;
     }
 
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, gray: u8) {

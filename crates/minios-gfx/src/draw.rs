@@ -1,6 +1,6 @@
 use alloc::string::String;
 
-use crate::Canvas;
+use crate::{Canvas, Font};
 
 #[derive(Clone, Debug)]
 pub enum DrawCmd {
@@ -10,7 +10,7 @@ pub enum DrawCmd {
     RectStroke { x: i32, y: i32, w: i32, h: i32, gray: u8 },
     CircleFill { cx: i32, cy: i32, r: i32, gray: u8 },
     CircleStroke { cx: i32, cy: i32, r: i32, gray: u8 },
-    Text { x: i32, y: i32, text: String, gray: u8, scale: i32 },
+    Text { x: i32, y: i32, text: String, gray: u8, size: i32, font: Font },
 }
 
 impl Canvas {
@@ -22,7 +22,9 @@ impl Canvas {
             DrawCmd::RectStroke { x, y, w, h, gray } => self.rect_stroke(*x, *y, *w, *h, *gray),
             DrawCmd::CircleFill { cx, cy, r, gray } => self.circle_fill(*cx, *cy, *r, *gray),
             DrawCmd::CircleStroke { cx, cy, r, gray } => self.circle_stroke(*cx, *cy, *r, *gray),
-            DrawCmd::Text { x, y, text, gray, scale } => self.text(*x, *y, text, *gray, *scale),
+            DrawCmd::Text { x, y, text, gray, size, font } => {
+                self.text_font(font, *x, *y, text, *gray, *size as f32)
+            }
         }
     }
 }

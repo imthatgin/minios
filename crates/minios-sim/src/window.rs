@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 use std::thread;
 use std::time::Duration;
 
-use minios_gfx::Canvas;
+use minios_gfx::{Canvas, FontSet};
 use minios_hal::{Button, Event, TouchPhase};
 use minios_kernel::{App, Kernel, SplashApp};
 use winit::application::ApplicationHandler;
@@ -21,11 +21,11 @@ pub fn run() {
     event_loop.run_app(&mut sim).unwrap();
 }
 
-fn launcher_or_fallback() -> Box<dyn App> {
-    match crate::script::lua_launcher() {
+fn shell_or_fallback() -> Box<dyn App> {
+    match crate::script::shell() {
         Ok(app) => Box::new(app),
         Err(e) => {
-            eprintln!("lua launcher failed to load: {}", e.message());
+            eprintln!("lua shell failed to load: {}", e.message());
             Box::new(SplashApp::new())
         }
     }
@@ -37,6 +37,7 @@ struct SimWindow {
     device: SimDevice,
     kernel: Kernel,
     app: Box<dyn App>,
+    fonts: FontSet,
     view: Canvas,
     cursor: (i32, i32),
 }
@@ -48,7 +49,8 @@ impl SimWindow {
             surface: None,
             device: SimDevice::new(false, 76, false),
             kernel: Kernel::new(PANEL_W, PANEL_H),
-            app: launcher_or_fallback(),
+            app: shell_or_fallback(),
+            fonts: crate::script::fonts(),
             view: Canvas::new(PANEL_W, WINDOW_H),
             cursor: (0, 0),
         }
@@ -69,8 +71,9 @@ impl SimWindow {
         {
             let device = &self.device;
             let kernel = &self.kernel;
+            let fonts = &self.fonts;
             let view = &mut self.view;
-            draw_view(device, kernel, view);
+            draw_view(device, kernel, fonts, view);
         }
         let Some(surface) = self.surface.as_mut() else {
             return;
@@ -169,7 +172,7 @@ impl ApplicationHandler for SimWindow {
     }
 }
 
-fn draw_view(device: &SimDevice, kernel: &Kernel, view: &mut Canvas) {
+fn draw_view(device: &SimDevice, kernel: &Kernel, fonts: &FontSet, view: &mut Canvas) {
     for y in 0..PANEL_H as i32 {
         for x in 0..PANEL_W as i32 {
             view.set(x, y, device.settled_px(x as u16, y as u16));
@@ -180,17 +183,18 @@ fn draw_view(device: &SimDevice, kernel: &Kernel, view: &mut Canvas) {
     for (_button, label, bx) in rail_buttons() {
         view.rect_fill(bx, rail_y + 8, 140, 36, 0xFF);
         view.rect_stroke(bx, rail_y + 8, 140, 36, 0x00);
-        let tw = Canvas::text_width(label, 2);
-        view.text(bx + (140 - tw) / 2, rail_y + 20, label, 0x00, 2);
+        let tw = fonts.regular.text_width(label, 16.0) as i32;
+        view.text_font(&fonts.regular, bx + (140 - tw) / 2, rail_y + 18, label, 0x00, 16.0);
     }
     let battery = device.battery_state();
     let pct = format!("{}%", battery.percent);
-    view.text(756, rail_y + 24, &pct, 0x00, 1);
+    let pw = fonts.regular.text_width(&pct, 13.0) as i32;
+    view.text_font(&fonts.regular, 796 - pw, rail_y + 22, &pct, 0x00, 13.0);
     if battery.charging {
-        view.rect_fill(744, rail_y + 24, 4, 8, 0x00);
+        view.rect_fill(748, rail_y + 24, 4, 8, 0x00);
     }
     if device.is_asleep() && !kernel.is_asleep() {
-        view.rect_fill(736, rail_y + 24, 4, 8, 0x00);
+        view.rect_fill(758, rail_y + 24, 4, 8, 0x00);
     }
 }
 
