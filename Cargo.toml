@@ -14,7 +14,6 @@ minios-eink = { path = "crates/minios-eink" }
 minios-hal = { path = "crates/minios-hal" }
 minios-kernel = { path = "crates/minios-kernel" }
 minios-script = { path = "crates/minios-script" }
-font8x8 = "0.3"
 piccolo = "0.3"
 ab_glyph = { version = "0.2", default-features = false, features = ["libm"] }
 

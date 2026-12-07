@@ -2,8 +2,9 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core_maths::CoreFloat;
 
-use font8x8::UnicodeFonts;
+mod font8x8_data;
 
 pub mod draw;
 pub mod font;
@@ -164,13 +165,15 @@ impl Canvas {
     }
 
     fn glyph(&mut self, x: i32, y: i32, ch: char, gray: u8, scale: i32) {
-        let Some(glyph) = font8x8::BASIC_FONTS.get(ch) else {
+        let code = ch as usize;
+        if code >= 128 {
             self.rect_fill(x, y, 8 * scale, 8 * scale, gray);
             return;
-        };
-        for (row, bits) in glyph.iter().enumerate() {
+        }
+        let bits = font8x8_data::BASIC_FONT[code].1;
+        for (row, byte) in bits.iter().enumerate() {
             for col in 0..8u8 {
-                if bits & (1 << col) != 0 {
+                if byte & (1 << col) != 0 {
                     let px = x + col as i32 * scale;
                     let py = y + row as i32 * scale;
                     self.rect_fill(px, py, scale, scale, gray);

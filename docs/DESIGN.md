@@ -437,6 +437,7 @@ M3 stands the Lua runtime up.)
 | --- | --- | --- |
 | **M0 — this scaffold** | Workspace, `hal`/`kernel`/`gfx`/`eink`/`script` seam, simulator (windowed + headless + regression test), firmware skeleton | `cargo run -p minios-sim -- --headless` produces 4 BMP snapshots; `cargo test` passes; interactive card works in windowed sim |
 | **M1 — device bring-up** | espup toolchain; `esp-hal` init + PSRAM heap; SSD1677/SSD2677 probe + waveforms; GT911 touch; buttons; BQ27220; serial log | Splash card on real hardware; all three refresh modes; touch + buttons alive; battery % real |
+| **M1 so far — host side done** | espup installed; xtensa build green (`esp-hal` 1.2 + esp-alloc PSRAM heap); full panel driver ported from Seeed's ESP-IDF C (`firmware/sticky/src/epd.rs`): both controllers, hardware probe via esp-hal half-duplex SPI, mono full/partial with plane sync, gray4 via DTM planes (1677) / native 2bpp stream (2677), temperature-bucketed OTP waveforms (2677); device `Hal` with buttons + clock; kernel + SplashApp boots on-device; standby on idle | ✅ firmware builds; flash blocked only on serial port permissions |
 | **M2 — OS core** | Light/deep sleep with wake rehydration; RTC alarms; KV store in flash; dirty-rect partials; ghost-recovery tuning; microSD mount | Survives unplug/replug cycle; scheduled wake redraws clock card; measured battery life in sim model matches rough device estimate |
 | **M3 — scripting** | Vendored piccolo (no_std patch set); `ScriptVm` backend; budgets; port splash + launcher + settings to Lua | Lua app renders on device; a runaway Lua app is killed without harming the OS |
 | **M3-early — done** | Host backend on crates.io piccolo 0.3.3: `LuaApp`, sandboxed stdlib, draw-command budget, error card, `apps/launcher` Lua system app, Lua end-to-end sim regression | ✅ the simulator boots a Lua launcher; kill/budget paths tested |
@@ -484,11 +485,12 @@ cargo run -p minios-sim                       # windowed virtual device
 cargo run -p minios-sim -- --headless         # scripted run, BMP snapshots
 cargo test --workspace                        # includes the sim regression
 
-# device (M1, requires espup + espflash):
+# device (espup + espflash installed; espup install already done on this host):
 cd firmware/sticky
-espup install && . $HOME/export-esp.sh
-cargo build --release
-espflash flash --monitor /dev/ttyUSB0
+. $HOME/export-esp.sh                         # xtensa gcc on PATH
+cargo build
+espflash flash --port /dev/ttyACM0 target/xtensa-esp32s3-none-elf/debug/sticky-firmware
+espflash monitor /dev/ttyACM0                # serial log
 ```
 
 Window dependencies (winit/softbuffer) are behind the default `window` feature;

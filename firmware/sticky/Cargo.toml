@@ -8,4 +8,9 @@ edition = "2021"
 [dependencies]
 esp-hal = { version = "1.2", features = ["esp32s3", "unstable"] }
 esp-alloc = { version = "0.11", features = ["esp32s3"] }
-esp-println = { version = "0.18", features = ["esp32s3", "uart"] }
+esp-println = { version = "0.18", default-features = false, features = ["esp32s3", "uart"] }
+embedded-hal = "1.0"
+minios-gfx = { path = "../../crates/minios-gfx" }
+minios-eink = { path = "../../crates/minios-eink" }
+minios-hal = { path = "../../crates/minios-hal" }
+minios-kernel = { path = "../../crates/minios-kernel" }

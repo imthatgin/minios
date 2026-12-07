@@ -1,4 +1,5 @@
 use ab_glyph::{Font as _, FontArc, GlyphId, Point, PxScale, PxScaleFont, ScaleFont};
+use core_maths::CoreFloat;
 
 use crate::Canvas;
 
