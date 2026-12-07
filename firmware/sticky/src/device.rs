@@ -2,11 +2,11 @@ use esp_hal::gpio::Input;
 
 use alloc::vec::Vec;
 
-use minios_hal::{Battery, Button, Event, Hal};
-use minios_gfx::{Plane2, Rect};
 use minios_eink::RefreshMode;
+use minios_gfx::{Plane2, Rect};
+use minios_hal::{Battery, Button, Event, Hal};
 
-use crate::epd::{Epd, EpdError};
+use crate::epd::Epd;
 
 pub const CLOCK_BASE_S: u32 = 10 * 3600 + 8 * 60;
 
@@ -20,15 +20,11 @@ pub struct StickyHal<'d> {
     down_pressed: bool,
     boot: esp_hal::time::Instant,
     refresh_errors: u32,
+    refresh_count: u32,
 }
 
 impl<'d> StickyHal<'d> {
-    pub fn new(
-        epd: Epd<'d>,
-        ai: Input<'d>,
-        up: Input<'d>,
-        down: Input<'d>,
-    ) -> Self {
+    pub fn new(epd: Epd<'d>, ai: Input<'d>, up: Input<'d>, down: Input<'d>) -> Self {
         Self {
             epd,
             ai,
@@ -39,6 +35,7 @@ impl<'d> StickyHal<'d> {
             down_pressed: false,
             boot: esp_hal::time::Instant::now(),
             refresh_errors: 0,
+            refresh_count: 0,
         }
     }
 
@@ -46,12 +43,24 @@ impl<'d> StickyHal<'d> {
         self.refresh_errors
     }
 
-    fn edge(&mut self, pressed: bool, stable: bool, events: &mut Vec<Event>, button: Button) -> bool {
+    pub fn refresh_count(&self) -> u32 {
+        self.refresh_count
+    }
+
+    fn edge(
+        &mut self,
+        pressed: bool,
+        stable: bool,
+        events: &mut Vec<Event>,
+        button: Button,
+    ) -> bool {
         if stable && !pressed {
+            esp_println::println!("btn {:?} press", button);
             events.push(Event::Button { button, down: true });
             return true;
         }
         if !stable && pressed {
+            esp_println::println!("btn {:?} release", button);
             events.push(Event::Button { button, down: false });
         }
         pressed
@@ -85,9 +94,20 @@ impl Hal for StickyHal<'_> {
     }
 
     fn refresh(&mut self, plane: &Plane2, rect: Rect, mode: RefreshMode) {
-        if let Err(e) = self.epd.refresh(plane, rect, mode) {
-            self.refresh_errors += 1;
-            esp_println::println!("epd refresh failed: {:?}", e);
+        let start = esp_hal::time::Instant::now();
+        match self.epd.refresh(plane, rect, mode) {
+            Ok(()) => {
+                self.refresh_count += 1;
+                esp_println::println!(
+                    "refresh {:?} took {}ms",
+                    mode,
+                    start.elapsed().as_millis()
+                );
+            }
+            Err(e) => {
+                self.refresh_errors += 1;
+                esp_println::println!("epd refresh failed: {:?}", e);
+            }
         }
     }
 

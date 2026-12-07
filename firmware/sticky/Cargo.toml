@@ -14,3 +14,4 @@ minios-gfx = { path = "../../crates/minios-gfx" }
 minios-eink = { path = "../../crates/minios-eink" }
 minios-hal = { path = "../../crates/minios-hal" }
 minios-kernel = { path = "../../crates/minios-kernel" }
+esp-bootloader-esp-idf = { version = "0.6.0", default-features = false, features = ["esp32s3"] }
