@@ -53,7 +53,7 @@ fn main() -> ! {
     let cs = Output::new(peripherals.GPIO15, Level::High, OutputConfig::default());
     let busy = Input::new(
         peripherals.GPIO18,
-        InputConfig::default().with_pull(Pull::None),
+        InputConfig::default().with_pull(Pull::Up),
     );
 
     let (mut epd, controller) = match epd::Epd::new(spi, dc, rst, cs, busy) {

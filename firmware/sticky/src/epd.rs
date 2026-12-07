@@ -141,7 +141,7 @@ impl<'d> Epd<'d> {
     }
 
     fn is_busy(&self) -> bool {
-        self.busy.is_high()
+        self.busy.is_low()
     }
 
     fn wait_ready(&mut self) -> Result<(), EpdError> {
@@ -210,7 +210,6 @@ impl<'d> Epd<'d> {
     fn init_uc8179(&mut self, mode: RefreshMode) -> Result<(), EpdError> {
         if mode == RefreshMode::Partial {
             self.reset();
-            self.wait_ready()?;
             self.reg8(0x00, 0x1F)?;
             self.cmd(0x04)?;
             spin_ms(100);
@@ -221,7 +220,6 @@ impl<'d> Epd<'d> {
         }
 
         self.reset();
-        self.wait_ready()?;
         esp_println::println!("init: post-reset raw={}", self.busy.is_high() as u8);
         self.cmd(0x01)?;
         self.data(&[0x07, 0x17, 0x3F, 0x3F, 0x09])?;
