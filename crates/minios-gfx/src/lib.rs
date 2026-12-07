@@ -5,6 +5,10 @@ use alloc::vec::Vec;
 
 use font8x8::UnicodeFonts;
 
+pub mod draw;
+
+pub use draw::DrawCmd;
+
 pub const BLACK: u8 = 0x00;
 pub const DARK: u8 = 0x40;
 pub const GRAY: u8 = 0x80;

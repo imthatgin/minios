@@ -1,10 +1,33 @@
 use std::path::{Path, PathBuf};
 
 use minios_hal::Button;
-use minios_kernel::{Kernel, SplashApp};
+use minios_kernel::{App, Kernel, SplashApp};
+use minios_script::lua::LuaApp;
+use minios_script::{Budget, ScriptError};
 
 use crate::bmp::write_bmp;
 use crate::device::{PANEL_H, PANEL_W, SimDevice};
+
+pub const LAUNCHER_MANIFEST: &str = include_str!("../../../apps/launcher/manifest.lua");
+pub const LAUNCHER_MAIN: &str = include_str!("../../../apps/launcher/main.lua");
+
+pub fn launcher_budget() -> Budget {
+    Budget {
+        fuel: 100_000,
+        heap_bytes: 2 * 1024 * 1024,
+        draw_commands: 20_000,
+    }
+}
+
+pub fn lua_launcher() -> Result<LuaApp, ScriptError> {
+    LuaApp::new(
+        LAUNCHER_MANIFEST,
+        LAUNCHER_MAIN,
+        PANEL_W,
+        PANEL_H,
+        launcher_budget(),
+    )
+}
 
 pub struct ScriptSummary {
     pub snapshots: Vec<PathBuf>,
@@ -12,38 +35,47 @@ pub struct ScriptSummary {
 }
 
 pub fn boot_tap_wake(out_dir: &Path) -> ScriptSummary {
+    let mut app = SplashApp::new();
+    run_pipeline(&mut app, out_dir, "")
+}
+
+pub fn boot_tap_wake_lua(out_dir: &Path) -> ScriptSummary {
+    let mut app = lua_launcher().expect("embedded launcher must load");
+    run_pipeline(&mut app, out_dir, "lua-")
+}
+
+fn run_pipeline(app: &mut dyn App, out_dir: &Path, prefix: &str) -> ScriptSummary {
     let mut device = SimDevice::new(true, 76, false);
     let mut kernel = Kernel::new(PANEL_W, PANEL_H);
-    let mut app = SplashApp::new();
     let mut snapshots = Vec::new();
 
     std::fs::create_dir_all(out_dir).unwrap();
-    kernel.boot(&mut device, &mut app);
-    snapshots.push(snapshot(out_dir, "boot", &device));
+    kernel.boot(&mut device, app);
+    snapshots.push(snapshot(out_dir, &format!("{prefix}boot"), &device));
 
     device.advance(400);
-    kernel.step(&mut device, &mut app);
+    kernel.step(&mut device, app);
 
     device.tap(400, 240);
     device.advance(120);
-    kernel.step(&mut device, &mut app);
+    kernel.step(&mut device, app);
     device.advance(400);
-    kernel.step(&mut device, &mut app);
-    snapshots.push(snapshot(out_dir, "page", &device));
+    kernel.step(&mut device, app);
+    snapshots.push(snapshot(out_dir, &format!("{prefix}page"), &device));
 
     device.press(Button::Ai);
     device.advance(120);
-    kernel.step(&mut device, &mut app);
+    kernel.step(&mut device, app);
     device.advance(400);
-    kernel.step(&mut device, &mut app);
-    snapshots.push(snapshot(out_dir, "gray", &device));
+    kernel.step(&mut device, app);
+    snapshots.push(snapshot(out_dir, &format!("{prefix}gray"), &device));
 
     device.advance(12_000);
-    kernel.step(&mut device, &mut app);
-    kernel.step(&mut device, &mut app);
+    kernel.step(&mut device, app);
+    kernel.step(&mut device, app);
     device.advance(400);
-    kernel.step(&mut device, &mut app);
-    snapshots.push(snapshot(out_dir, "wake", &device));
+    kernel.step(&mut device, app);
+    snapshots.push(snapshot(out_dir, &format!("{prefix}wake"), &device));
 
     ScriptSummary {
         snapshots,
@@ -61,12 +93,7 @@ fn snapshot(dir: &Path, name: &str, device: &SimDevice) -> PathBuf {
 mod tests {
     use super::*;
 
-    #[test]
-    fn boot_tap_wake_pipeline() {
-        let dir = std::env::temp_dir().join("minios-sim-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        let summary = boot_tap_wake(&dir);
-
+    fn assert_pipeline(summary: &ScriptSummary, prefix: &str) {
         assert_eq!(summary.refreshes, 4);
         assert_eq!(summary.snapshots.len(), 4);
 
@@ -80,5 +107,32 @@ mod tests {
         assert_ne!(boot, page);
         assert_ne!(page, gray);
         assert_ne!(gray, wake);
+        for path in &summary.snapshots {
+            assert!(path.to_string_lossy().contains(prefix));
+        }
+    }
+
+    #[test]
+    fn boot_tap_wake_pipeline() {
+        let dir = std::env::temp_dir().join("minios-sim-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_pipeline(&boot_tap_wake(&dir), "");
+    }
+
+    #[test]
+    fn boot_tap_wake_lua_pipeline() {
+        let dir = std::env::temp_dir().join("minios-sim-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_pipeline(&boot_tap_wake_lua(&dir), "lua-");
+    }
+
+    #[test]
+    fn lua_card_content_reaches_panel() {
+        let dir = std::env::temp_dir().join("minios-sim-test-content");
+        let _ = std::fs::remove_dir_all(&dir);
+        let summary = boot_tap_wake_lua(&dir);
+        let boot = std::fs::read(&summary.snapshots[0]).unwrap();
+        let body = &boot[54..];
+        assert!(body.iter().any(|&b| b < 8), "boot card must have ink");
     }
 }

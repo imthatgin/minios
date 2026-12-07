@@ -233,9 +233,33 @@ Risks and mitigations:
   a runaway app gets paused, not the OS.
 
 **The seam** (`minios-script`): `ScriptVm` (load package, sandbox budget),
-`Budget { fuel, heap_bytes }`, `Manifest`. A `LuaApp` adapter will implement the
-kernel's `App` trait on top of the VM, so the kernel never knows what language
-apps are written in. If mlua ever ships `no_std`, swapping backends is one crate.
+`Budget { fuel, heap_bytes, draw_commands }`, `Manifest`. A `LuaApp` adapter
+implements the kernel's `App` trait on top of the VM, so the kernel never knows
+what language apps are written in. If mlua ever ships `no_std`, swapping
+backends is one crate.
+
+### Status — M3-early (host backend, shipped)
+
+The scaffold runs real Lua apps in the simulator via `minios-script`'s
+`piccolo` feature:
+
+- **piccolo 0.3.3 from crates.io**, `Lua::core()` stdlib — base, coroutine,
+  math, string, table. **No `io`, no `os`**: the sandbox is the constructor.
+  (0.3.3 predates `string.format` / pattern matching; system apps avoid them
+  until the vendored fork brings those impls, or we expose `ui.format` from
+  Rust.)
+- The **render ctx is a command buffer**: `on.render(c)` receives a table of
+  static callbacks that append `DrawCmd`s (in `minios-gfx`), which Rust replays
+  onto the canvas after the handler returns. No `unsafe`, no borrows across
+  the VM boundary, and drawing is countable — the first enforced budget is a
+  draw-command cap; a Lua error or budget breach kills the app and shows a
+  Rust-rendered error card. The kernel keeps running, always.
+- **Fuel and heap caps** arrive with the device fork (the published 0.3.3
+  fuel API pairs poorly with `Lua::execute`; the fork pins it properly).
+  `Budget { fuel, heap_bytes, draw_commands }` is already plumbed end to end.
+- Conventions: **colon** calls on the render ctx (`c:text(...)` passes self),
+  **dot** calls on modules (`ui.invalidate("gray")`, `sys.battery_percent()`
+  do not).
 
 ## 9. Lua app API (draft for M3)
 
@@ -284,7 +308,7 @@ end
 function on.render(c)
   c:clear("white")
   c:text(24, 24, weather.place or "…", "black", 3)
-  c:text(24, 80, string.format("%.0f°", weather.temp_c or 0), "black", 6)
+  c:text(24, 80, (weather.temp_c or 0) .. " deg", "black", 6)
 end
 ```
 
@@ -292,6 +316,16 @@ Sandbox rules: no `io`, `os`, `debug`; `require` limited to the blessed modules
 and the app's own package; per-app storage namespace; per-call fuel and heap
 caps; render deadline. An app that blows a budget is killed and an error card is
 shown — the OS never hangs.
+
+Implemented today (`apps/launcher` runs on it): `on.render(c)` with `c:clear`,
+`c:line`, `c:rect_fill`, `c:rect_stroke`, `c:circle_fill`, `c:circle_stroke`,
+`c:text`; `ui.invalidate("partial"/"full"/"gray")`, `ui.width`, `ui.height`;
+`sys.battery_percent`, `sys.battery_charging`, `sys.uptime_s`,
+`sys.sleep_in_s`, `sys.refreshes`, `sys.partials_since_full`, `sys.last_mode`,
+`sys.last_refresh_ms`; handlers `on.touch(x, y, phase)`,
+`on.button(name, down)`, `on.wake(reason)`, `on.render(c)`; manifest fields
+`id`, `name`, `version`, `entry`, `uses`. Roundrect, images, `net`, `store`,
+`timer`, `sensors` and `sound` land with their milestones.
 
 ## 10. Packaging and distribution
 
@@ -331,6 +365,7 @@ M3 stands the Lua runtime up.)
 | **M1 — device bring-up** | espup toolchain; `esp-hal` init + PSRAM heap; SSD1677/SSD2677 probe + waveforms; GT911 touch; buttons; BQ27220; serial log | Splash card on real hardware; all three refresh modes; touch + buttons alive; battery % real |
 | **M2 — OS core** | Light/deep sleep with wake rehydration; RTC alarms; KV store in flash; dirty-rect partials; ghost-recovery tuning; microSD mount | Survives unplug/replug cycle; scheduled wake redraws clock card; measured battery life in sim model matches rough device estimate |
 | **M3 — scripting** | Vendored piccolo (no_std patch set); `ScriptVm` backend; budgets; port splash + launcher + settings to Lua | Lua app renders on device; a runaway Lua app is killed without harming the OS |
+| **M3-early — done** | Host backend on crates.io piccolo 0.3.3: `LuaApp`, sandboxed stdlib, draw-command budget, error card, `apps/launcher` Lua system app, Lua end-to-end sim regression | ✅ the simulator boots a Lua launcher; kill/budget paths tested |
 | **M4 — networking** | `esp-radio` STA; Wi-Fi setup app with touch keyboard; HTTP client (+TLS decision); weather sample app; LAN wake jobs | Device joins WPA2 network entirely from its screen; scheduled fetch + sleep works end to end |
 | **M5 — packaging/store** | `.minapp` zip; AppFS; microSD install flow + permission screens; LAN upload; OTA self-update (signed) | Install/uninstall entirely on-device; OS self-update rollback works |
 | **M6 — polish** | Buzzer + PDM mic APIs, IMU gestures, BLE, battery-saver mode, ULP wake experiments, gallery-quality system apps | — |
@@ -355,8 +390,11 @@ crates/
   minios-eink/     refresh modes, panel policy constants (no_std)
   minios-hal/      the Hal seam + event/battery types (no_std)
   minios-kernel/   event loop, refresh policy, power FSM, App trait, SplashApp
-  minios-script/   VM seam: ScriptVm, Manifest, Budget (backend in M3)
+  minios-script/   VM seam: ScriptVm, Manifest, Budget; `piccolo` feature hosts
+                   LuaApp, the kernel::App adapter and the error card
   minios-sim/      host virtual device (windowed + headless + tests)
+apps/
+  launcher/        the Lua system app the simulator boots
 firmware/sticky/   esp-hal binary crate, own workspace (xtensa, M1)
 docs/DESIGN.md     this document
 ```

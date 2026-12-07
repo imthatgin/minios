@@ -3,3 +3,14 @@ name = "minios-script"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[features]
+default = []
+piccolo = ["dep:piccolo"]
+
+[dependencies]
+minios-gfx.workspace = true
+minios-eink.workspace = true
+minios-hal.workspace = true
+minios-kernel.workspace = true
+piccolo = { workspace = true, optional = true }

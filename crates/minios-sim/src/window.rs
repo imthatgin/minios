@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use minios_gfx::Canvas;
 use minios_hal::{Button, Event, TouchPhase};
-use minios_kernel::{Kernel, SplashApp};
+use minios_kernel::{App, Kernel, SplashApp};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
@@ -21,12 +21,22 @@ pub fn run() {
     event_loop.run_app(&mut sim).unwrap();
 }
 
+fn launcher_or_fallback() -> Box<dyn App> {
+    match crate::script::lua_launcher() {
+        Ok(app) => Box::new(app),
+        Err(e) => {
+            eprintln!("lua launcher failed to load: {}", e.message());
+            Box::new(SplashApp::new())
+        }
+    }
+}
+
 struct SimWindow {
     context: Option<softbuffer::Context<OwnedDisplayHandle>>,
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Window>>,
     device: SimDevice,
     kernel: Kernel,
-    app: SplashApp,
+    app: Box<dyn App>,
     view: Canvas,
     cursor: (i32, i32),
 }
@@ -38,7 +48,7 @@ impl SimWindow {
             surface: None,
             device: SimDevice::new(false, 76, false),
             kernel: Kernel::new(PANEL_W, PANEL_H),
-            app: SplashApp::new(),
+            app: launcher_or_fallback(),
             view: Canvas::new(PANEL_W, WINDOW_H),
             cursor: (0, 0),
         }
@@ -102,7 +112,7 @@ impl ApplicationHandler for SimWindow {
             .unwrap();
         self.context = Some(context);
         self.surface = Some(surface);
-        self.kernel.boot(&mut self.device, &mut self.app);
+        self.kernel.boot(&mut self.device, self.app.as_mut());
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -153,7 +163,7 @@ impl ApplicationHandler for SimWindow {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        self.kernel.step(&mut self.device, &mut self.app);
+        self.kernel.step(&mut self.device, self.app.as_mut());
         self.present();
         thread::sleep(Duration::from_millis(4));
     }

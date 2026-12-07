@@ -14,7 +14,11 @@ fn main() {
             Some(i) if i + 1 < args.len() => PathBuf::from(&args[i + 1]),
             _ => PathBuf::from("/tmp/opencode/minios-sim"),
         };
-        let summary = script::boot_tap_wake(&out_dir);
+        let summary = if args.iter().any(|a| a == "rust") {
+            script::boot_tap_wake(&out_dir)
+        } else {
+            script::boot_tap_wake_lua(&out_dir)
+        };
         for path in &summary.snapshots {
             println!("snapshot: {}", path.display());
         }

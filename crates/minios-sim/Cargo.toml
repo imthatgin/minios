@@ -13,5 +13,6 @@ minios-gfx.workspace = true
 minios-eink.workspace = true
 minios-hal.workspace = true
 minios-kernel.workspace = true
+minios-script = { workspace = true, features = ["piccolo"] }
 winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
