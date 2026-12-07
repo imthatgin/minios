@@ -42,6 +42,7 @@ pub struct Battery {
 
 pub trait Hal {
     fn now_ms(&self) -> u64;
+    fn clock_s(&self) -> u32;
     fn poll(&mut self, events: &mut Vec<Event>);
     fn battery(&mut self) -> Battery;
     fn refresh(&mut self, plane: &Plane2, rect: Rect, mode: RefreshMode);

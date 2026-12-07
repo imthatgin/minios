@@ -151,6 +151,7 @@ impl ApplicationHandler for SimWindow {
                         "q" => event_loop.exit(),
                         "c" => self.device.toggle_charging(),
                         "s" => self.save_snapshot(),
+                        "t" => self.device.advance_clock(3600),
                         d => {
                             if let Ok(digit) = d.parse::<u8>() {
                                 let percent = if d == "0" { 100 } else { digit * 10 };

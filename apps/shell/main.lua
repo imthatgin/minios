@@ -3,8 +3,16 @@ local wake_line = ""
 local sound_on = true
 local saver_on = false
 local page = nil
+local swipe = kit.swipe_guard{ threshold = 110 }
 
 local order = { "home", "apps", "settings", "about" }
+
+local tab_items = {
+  { text = "Home", id = "tab:home" },
+  { text = "Apps", id = "tab:apps" },
+  { text = "Settings", id = "tab:settings" },
+  { text = "About", id = "tab:about" },
+}
 
 local function pad2(n)
   if n < 10 then
@@ -20,43 +28,68 @@ local function clock_text()
   return pad2(h) .. ":" .. pad2(m)
 end
 
+local function battery_text()
+  local t = sys.battery_percent() .. "%"
+  if sys.battery_charging() then
+    t = t .. " +"
+  end
+  return t
+end
+
 local function open(name)
   current = name
   ui.invalidate("partial")
 end
 
-local function build_home()
-  local power = "on battery"
-  if sys.battery_charging() then
-    power = "charging"
+local function step_page(dir)
+  local i = 1
+  while i <= #order and order[i] ~= current do
+    i = i + 1
   end
+  current = order[((i - 1 + dir) % #order) + 1]
+  ui.invalidate("partial")
+end
+
+local function chrome(content)
   return kit.column{
-    pad = 32,
-    gap = 16,
+    pad = 0,
+    gap = 0,
     children = {
       kit.row{
-        h = 44,
+        h = 30,
+        gap = 0,
         children = {
-          kit.label{ text = "Minios", size = 34, style = "bold" },
-          kit.label{ text = clock_text(), size = 20, color = "gray", align = "right", w = 120 },
+          kit.label{ text = "  " .. clock_text(), size = 16, color = "gray", w = 240 },
+          kit.spacer{},
+          kit.label{ text = battery_text() .. "  ", size = 16, color = "gray", align = "right", w = 200 },
         },
       },
-      kit.rule{},
-      kit.label{ text = clock_text(), size = 116, style = "bold", align = "center" },
+      kit.tabs{ items = tab_items, active = "tab:" .. current, h = 44 },
+      content,
+    },
+  }
+end
+
+local function build_home()
+  return kit.column{
+    pad = 24,
+    gap = 14,
+    children = {
+      kit.label{ text = clock_text(), size = 104, style = "bold", align = "center" },
       kit.label{
-        text = "up " .. sys.uptime_s() .. "s  -  " .. power,
-        size = 18,
+        text = "up " .. sys.uptime_s() .. "s",
+        size = 16,
         color = "gray",
         align = "center",
       },
+      kit.spacer{ h = 6 },
+      kit.bar{ value = sys.battery_percent() / 100, h = 10 },
       kit.row{
-        gap = 10,
         children = {
-          kit.label{ text = "battery", size = 18 },
-          kit.label{ text = sys.battery_percent() .. "%", size = 18, align = "right", w = 80 },
+          kit.label{ text = "battery", size = 16 },
+          kit.label{ text = sys.battery_percent() .. "%", size = 16, align = "right", w = 80 },
         },
       },
-      kit.bar{ value = sys.battery_percent() / 100, h = 10 },
       kit.row{
         gap = 10,
         children = {
@@ -66,7 +99,7 @@ local function build_home()
         },
       },
       kit.label{
-        text = "up / down switch pages   ai repaints in grayscale",
+        text = "swipe left / right to change page   ai repaints in grayscale",
         size = 13,
         color = "gray",
         align = "center",
@@ -77,13 +110,13 @@ end
 
 local function build_apps()
   return kit.column{
-    pad = 32,
+    pad = 24,
     gap = 16,
     children = {
-      kit.label{ text = "Apps", size = 40, style = "bold" },
+      kit.label{ text = "Apps", size = 34, style = "bold" },
       kit.rule{},
       kit.list{
-        size = 22,
+        size = 20,
         items = {
           { text = "Settings", sub = "sound and power", id = "nav:settings" },
           { text = "About", sub = "system info", id = "nav:about" },
@@ -91,8 +124,6 @@ local function build_apps()
           { text = "Notes", sub = "arrives with the store (M5)", enabled = false },
         },
       },
-      kit.spacer{},
-      kit.button{ text = "Home", id = "nav:home" },
     },
   }
 end
@@ -116,36 +147,30 @@ local function build_settings()
     },
   }
   return kit.column{
-    pad = 32,
+    pad = 24,
     gap = 16,
     children = {
-      kit.label{ text = "Settings", size = 40, style = "bold" },
+      kit.label{ text = "Settings", size = 34, style = "bold" },
       kit.rule{},
-      kit.list{ size = 22, items = items },
-      kit.spacer{},
-      kit.button{ text = "Home", id = "nav:home" },
+      kit.list{ size = 20, items = items },
     },
   }
 end
 
 local function build_about()
   return kit.column{
-    pad = 32,
+    pad = 24,
     gap = 12,
     children = {
-      kit.label{ text = "About", size = 40, style = "bold" },
-      kit.rule{},
       kit.label{ text = "Minios 0.1 on reTerminal Sticky", size = 20 },
-      kit.label{ text = "rust kernel - lua apps - pure rust vm", size = 15, color = "gray" },
-      kit.spacer{ h = 10 },
+      kit.label{ text = "rust kernel - lua apps - pure rust vm", size = 14, color = "gray" },
+      kit.spacer{ h = 8 },
       kit.label{ text = "uptime      " .. sys.uptime_s() .. "s", size = 16 },
       kit.label{ text = "refreshes   " .. sys.refreshes(), size = 16 },
       kit.label{ text = "since full  " .. sys.partials_since_full(), size = 16 },
       kit.label{ text = "last mode   " .. sys.last_mode(), size = 16 },
       kit.label{ text = "last took   " .. sys.last_refresh_ms() .. "ms", size = 16 },
       kit.label{ text = wake_line, size = 13, color = "gray" },
-      kit.spacer{},
-      kit.button{ text = "Home", id = "nav:home" },
     },
   }
 end
@@ -159,20 +184,34 @@ local builders = {
 
 function on.render(c)
   c:clear("white")
-  page = builders[current]()
+  page = chrome(builders[current]())
   page:measure(ui.width())
   page:draw(c, 0, 0, ui.width())
 end
 
 function on.touch(x, y, phase)
-  if phase ~= "up" or not page then
+  if not page then
+    return
+  end
+  local gesture = swipe:feed(phase, x, y)
+  if gesture == "left" then
+    step_page(1)
+    return
+  end
+  if gesture == "right" then
+    step_page(-1)
+    return
+  end
+  if phase ~= "up" then
     return
   end
   local hit = page:hit(x, y)
   if not hit then
     return
   end
-  if string.sub(hit, 1, 4) == "nav:" then
+  if string.sub(hit, 1, 4) == "tab:" then
+    open(string.sub(hit, 5))
+  elseif string.sub(hit, 1, 4) == "nav:" then
     open(string.sub(hit, 5))
   elseif hit == "set:sound" then
     sound_on = not sound_on
@@ -191,15 +230,11 @@ function on.button(name, down)
     ui.invalidate("gray")
     return
   end
-  local i = 1
-  while i <= #order and order[i] ~= current do
-    i = i + 1
-  end
-  local step = 1
   if name == "up" then
-    step = -1
+    step_page(-1)
+  else
+    step_page(1)
   end
-  open(order[((i - 1 + step) % #order) + 1])
 end
 
 function on.wake(reason)

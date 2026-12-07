@@ -15,9 +15,6 @@ use piccolo::{
 
 use crate::{Budget, Manifest, ScriptError};
 
-const CLOCK_BASE_S: u64 = 10 * 3600 + 8 * 60;
-const SECONDS_PER_DAY: u64 = 86_400;
-
 type DrawList = Rc<RefCell<Vec<DrawCmd>>>;
 
 #[derive(Clone, Copy)]
@@ -82,7 +79,7 @@ impl LuaApp {
             partials_since_full: 0,
             last_mode: RefreshMode::Partial,
             last_refresh_ms: 0,
-            clock_s: CLOCK_BASE_S as u32,
+            clock_s: 0,
         }));
 
         let (executor, on) = {
@@ -717,7 +714,7 @@ fn sys_from_ctx(ctx: &Ctx) -> SysState {
         partials_since_full: ctx.partials_since_full,
         last_mode: ctx.last_mode,
         last_refresh_ms: ctx.last_refresh_ms,
-        clock_s: ((CLOCK_BASE_S + ctx.now_ms / 1000) % SECONDS_PER_DAY) as u32,
+        clock_s: ctx.clock_s % 86_400,
     }
 }
 
@@ -865,6 +862,7 @@ mod tests {
             last_mode: RefreshMode::Partial,
             last_refresh_ms: 260,
             idle_ms_left: 9_000,
+            clock_s: 36_485,
         }
     }
 
@@ -877,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn clock_advances_with_uptime() {
+    fn clock_renders_from_ctx() {
         let entry = "function on.render(c) c:text(0, 0, \"\" .. sys.clock_s(), \"black\", 20) end";
         let mut app = LuaApp::new(MANIFEST, entry, test_env()).unwrap();
         let mut early = Canvas::new(400, 60);
@@ -885,7 +883,7 @@ mod tests {
         let mut ctx = test_ctx();
         app.render(&mut early, &ctx);
         assert!(app.failed_message().is_none(), "{:?}", app.failed_message());
-        ctx.now_ms += 3_600_000;
+        ctx.clock_s += 3_600;
         app.render(&mut late, &ctx);
         let mut differs = false;
         'outer: for y in 0..40 {
@@ -896,7 +894,7 @@ mod tests {
                 }
             }
         }
-        assert!(differs, "an hour of uptime must change the clock text");
+        assert!(differs, "an hour of clock time must change the rendered text");
     }
 
     #[test]

@@ -134,7 +134,7 @@ Modes, with starting-point durations to be re-measured on real panels in M1:
 | `FullGray` | ~1.5 s | Content with grayscale/photos |
 | `Partial` | ~260 ms | Fast interactive updates; accumulates ghosting |
 
-Policy (implemented in M0):
+Policy (implemented):
 
 1. Apps call `ui.invalidate(mode)`. The kernel notes the request and the
    *latest* dirty time.
@@ -144,9 +144,15 @@ Policy (implemented in M0):
    upgrades the next repaint to `FullMono`, even if the app asked for partial.
    Apps request; the kernel decides.
 4. First paint after boot is always full.
-5. Dirty-rect partial updates (compare planes, send only the changed window)
-   arrive in M2 — the panel supports partial windows and the kernel already
-   passes a `Rect` through the `Hal` for exactly this reason.
+5. **Dirty rects** (shipped): the kernel keeps the last committed plane and
+   diffs it against the new one. A partial refresh sends only the bounding
+   rect of changed pixels — and if that rect covers ≥ 60 % of the screen it
+   upgrades to the full window (fragmented diffs cost more than a full
+   window). An explicit full mode always passes through unchanged, because a
+   user-requested gray repaint is a ghost-clearing gesture, not content.
+6. **No-op partials are skipped entirely**: if a partial request produces
+   zero changed pixels, the panel is never touched — interaction still
+   counts as activity, so the idle timer is not cheated.
 
 ## 6. Power lifecycle (kernel)
 
@@ -167,9 +173,16 @@ Awake ─────────────────▶ handles events ─�
 - `Battery` (percent, charging, mV from the BQ27220) is first-class in every
   app's render context, and the launcher shows it, because it is the budget
   every app spends.
+- **Wall-clock time lives in the HAL** (`Hal::clock_s`, seconds of day): the
+  simulator derives it from its virtual clock, the device will read it from
+  the PCF8563 RTC at M1. Apps see `sys.clock_s()`; uptime is separate.
 
 Battery targets from Seeed: ~1 week typical use; "several months" static
-saver mode. The simulator's job is to keep us honest about both.
+saver mode. The simulator's drain model keeps us honest between hardware
+sessions: awake 40 mA, light-sleep 0.8 mA, per-refresh cost 0.12 / 0.35 /
+0.04 mAh (mono / gray / partial), charging at 120 %/h against the 750 mAh
+cell. Every scripted run reports mAh spent, so "how many refreshes can this
+app afford" is a regression-tested number, not a guess.
 
 ## 7. Simulator (`minios-sim`)
 
@@ -191,9 +204,20 @@ Mouse = touch. Keyboard:
 | q / Esc | quit |
 
 **E-paper physics model**: full refreshes settle to the exact target; partial
-refreshes migrate only ~80 % toward the target, leaving realistic ghost residue.
-Ghosting becomes visible in the simulator the same way it appears on hardware —
-the point is that apps and refresh policy get judged against it from day one.
+refreshes migrate only ~80 % toward the target, leaving realistic ghost residue
+(the tab bar in the shell snapshots shows the exact two-step fade math: a
+black tab turns 207, then 246 under successive partials). Ghosting becomes
+visible in the simulator the same way it appears on hardware — the point is
+that apps and refresh policy get judged against it from day one.
+
+**Battery model**: the device drains by state (awake / asleep) and by
+refresh mode, deterministically on the virtual clock. Headless runs report
+`battery: NN% (X mAh spent)`; windowed runs drain on wall time, `c` toggles
+charging, and `t` advances the clock by an hour.
+
+**Input model**: mouse = touch; `swipe(x0, y, x1, y)` injects gesture
+sequences in scripts, driving the same `kit.swipe_guard` logic the shell
+uses for page navigation.
 
 **Headless mode** (`--headless`): the wall clock is replaced by a deterministic
 virtual clock advanced by the test script; the pipeline runs boot → tap →
@@ -291,16 +315,22 @@ build real UI.
 
 Widgets: `label` (wraps, aligns), `button` (bordered, hit ids), `bar`
 (progress), `rule`, `spacer`, `row` (fixed-width children + flex shares),
-`column` (padding, gaps), `list` (rows with sub-labels, enabled/disabled).
+`column` (padding, gaps), `list` (rows with sub-labels, enabled/disabled),
+`tabs` (equal-width tab bar, active tab inverted black, hit ids), and
+`swipe_guard` (`:feed(phase, x, y) -> "left"|"right"|nil`, threshold-tuned)
+for gesture navigation.
 
 ### System shell (`apps/shell`, shipped)
 
-The simulator now boots a real shell instead of the placeholder card:
-home (clock, battery bar, status, nav buttons), apps (list with real and
-not-yet-shipped entries), settings (session toggles — persistence lands with
-the M2 kv store), about (live kernel stats). UP/DOWN cycle pages, taps hit
-kit widgets, AI forces a grayscale repaint, idle → sleep → wake returns home.
-The minimal `apps/launcher` remains as the smallest-possible example app.
+The simulator now boots a real shell instead of the placeholder card. Every
+page is wrapped in shared chrome: a status bar (clock, battery) and a tab bar
+with the active tab inverted. Home shows a large clock, battery bar and nav
+buttons; apps lists real and not-yet-shipped entries; settings holds session
+toggles — persistence lands with the M2 kv store; about shows live kernel
+stats. UP/DOWN cycle pages, **swipes** change pages through `swipe_guard`,
+taps hit kit widgets (tabs, rows, buttons), AI forces a grayscale repaint,
+idle → sleep → wake returns home. The minimal `apps/launcher` remains as the
+smallest-possible example app.
 
 ## 9. Lua app API (draft for M3)
 
@@ -411,6 +441,7 @@ M3 stands the Lua runtime up.)
 | **M3 — scripting** | Vendored piccolo (no_std patch set); `ScriptVm` backend; budgets; port splash + launcher + settings to Lua | Lua app renders on device; a runaway Lua app is killed without harming the OS |
 | **M3-early — done** | Host backend on crates.io piccolo 0.3.3: `LuaApp`, sandboxed stdlib, draw-command budget, error card, `apps/launcher` Lua system app, Lua end-to-end sim regression | ✅ the simulator boots a Lua launcher; kill/budget paths tested |
 | **Shell & kit — done** | TrueType rendering (ab_glyph, alpha-blended, dithered), `apps/lib/kit.lua` component kit, `apps/shell` system shell with home/apps/settings/about | ✅ shell pipeline regression; AA edge coverage verified in snapshots |
+| **OS core on host — done** | Dirty-rect partial refreshes (diff planes, 60 % window rule, no-op skip), `Hal::clock_s` seam for the RTC, sim battery-drain model with per-run mAh reporting, shell tabs + swipe navigation | ✅ kernel refresh-policy unit tests; battery drain asserted in pipelines; ghost fade math verified in snapshots |
 | **M4 — networking** | `esp-radio` STA; Wi-Fi setup app with touch keyboard; HTTP client (+TLS decision); weather sample app; LAN wake jobs | Device joins WPA2 network entirely from its screen; scheduled fetch + sleep works end to end |
 | **M5 — packaging/store** | `.minapp` zip; AppFS; microSD install flow + permission screens; LAN upload; OTA self-update (signed) | Install/uninstall entirely on-device; OS self-update rollback works |
 | **M6 — polish** | Buzzer + PDM mic APIs, IMU gestures, BLE, battery-saver mode, ULP wake experiments, gallery-quality system apps | — |

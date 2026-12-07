@@ -22,9 +22,12 @@ The minimal `apps/launcher` shows the smallest possible app (~40 lines of Lua).
 Everything an app can do — including misbehave — is sandboxed: exceed your
 draw budget or throw, and the OS kills you and shows an error card.
 
-In the simulator window: click the panel to touch (taps hit kit widgets),
-click the UP/AI/DOWN rail buttons, arrows/space for buttons, `1`–`0` sets
-battery, `c` toggles charging, `s` saves a snapshot, `q` quits.
+In the simulator window: click the panel to touch (taps hit kit widgets,
+**drag across the panel to swipe pages**), click the UP/AI/DOWN rail buttons,
+arrows/space for buttons, `1`–`0` sets battery, `c` toggles charging, `t`
+advances the clock an hour, `s` saves a snapshot, `q` quits. The battery
+drains with use — every panel refresh visibly costs power, exactly like the
+real device.
 
 The device firmware lives in `firmware/sticky` (own Cargo workspace, xtensa
 target). Bring-up is milestone M1 in the roadmap; the host-side simulator is

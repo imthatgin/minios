@@ -231,6 +231,48 @@ impl Plane2 {
         }
         plane
     }
+
+    pub fn diff_rect(&self, other: &Plane2) -> Option<Rect> {
+        if self.w != other.w || self.h != other.h {
+            return Some(Rect::new(0, 0, self.w, self.h));
+        }
+        let w = self.w as i32;
+        let h = self.h as i32;
+        let mut x0 = w;
+        let mut y0 = h;
+        let mut x1 = -1;
+        let mut y1 = -1;
+        for y in 0..h as usize {
+            let row = y * self.w as usize;
+            for x in 0..w as usize {
+                if self.buf[row + x] != other.buf[row + x] {
+                    let xi = x as i32;
+                    let yi = y as i32;
+                    if xi < x0 {
+                        x0 = xi;
+                    }
+                    if xi > x1 {
+                        x1 = xi;
+                    }
+                    if yi < y0 {
+                        y0 = yi;
+                    }
+                    if yi > y1 {
+                        y1 = yi;
+                    }
+                }
+            }
+        }
+        if x1 < 0 {
+            return None;
+        }
+        Some(Rect::new(
+            x0 as u16,
+            y0 as u16,
+            (x1 - x0 + 1) as u16,
+            (y1 - y0 + 1) as u16,
+        ))
+    }
 }
 
 const BAYER: [[u16; 4]; 4] = [

@@ -25,6 +25,10 @@ fn main() {
             println!("snapshot: {}", path.display());
         }
         println!("refreshes: {}", summary.refreshes);
+        println!(
+            "battery: {}% ({:.2} mAh spent)",
+            summary.battery_percent, summary.mah_spent
+        );
         return;
     }
     #[cfg(feature = "window")]

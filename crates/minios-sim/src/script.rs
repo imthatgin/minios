@@ -53,6 +53,8 @@ pub fn shell() -> Result<LuaApp, ScriptError> {
 pub struct ScriptSummary {
     pub snapshots: Vec<PathBuf>,
     pub refreshes: u32,
+    pub battery_percent: u8,
+    pub mah_spent: f32,
 }
 
 pub fn boot_tap_wake(out_dir: &Path) -> ScriptSummary {
@@ -67,7 +69,7 @@ pub fn boot_tap_wake_lua(out_dir: &Path) -> ScriptSummary {
 
 pub fn boot_shell(out_dir: &Path) -> ScriptSummary {
     let mut app = shell().expect("embedded shell must load");
-    let mut device = SimDevice::new(true, 76, true);
+    let mut device = SimDevice::new(true, 76, false);
     let mut kernel = Kernel::new(PANEL_W, PANEL_H);
     let mut snapshots = Vec::new();
 
@@ -78,19 +80,19 @@ pub fn boot_shell(out_dir: &Path) -> ScriptSummary {
     device.advance(400);
     kernel.step(&mut device, &mut app);
 
-    device.press(Button::Up);
+    device.swipe(600, 240, 150, 240);
     device.advance(120);
     kernel.step(&mut device, &mut app);
     device.advance(400);
     kernel.step(&mut device, &mut app);
-    snapshots.push(snapshot(out_dir, "shell-page", &device));
+    snapshots.push(snapshot(out_dir, "shell-apps", &device));
 
-    device.press(Button::Ai);
+    device.tap(450, 55);
     device.advance(120);
     kernel.step(&mut device, &mut app);
     device.advance(400);
     kernel.step(&mut device, &mut app);
-    snapshots.push(snapshot(out_dir, "shell-gray", &device));
+    snapshots.push(snapshot(out_dir, "shell-settings", &device));
 
     device.advance(12_000);
     kernel.step(&mut device, &mut app);
@@ -102,6 +104,8 @@ pub fn boot_shell(out_dir: &Path) -> ScriptSummary {
     ScriptSummary {
         snapshots,
         refreshes: device.refresh_count(),
+        battery_percent: device.battery_state().percent,
+        mah_spent: device.mah_spent(),
     }
 }
 
@@ -141,6 +145,8 @@ fn run_pipeline(app: &mut dyn App, out_dir: &Path, prefix: &str) -> ScriptSummar
     ScriptSummary {
         snapshots,
         refreshes: device.refresh_count(),
+        battery_percent: device.battery_state().percent,
+        mah_spent: device.mah_spent(),
     }
 }
 
@@ -154,20 +160,18 @@ fn snapshot(dir: &Path, name: &str, device: &SimDevice) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn assert_pipeline(summary: &ScriptSummary, prefix: &str) {
+    fn read(summary: &ScriptSummary, i: usize) -> Vec<u8> {
+        std::fs::read(&summary.snapshots[i]).unwrap()
+    }
+
+    fn assert_shape(summary: &ScriptSummary, prefix: &str) {
         assert_eq!(summary.refreshes, 4);
         assert_eq!(summary.snapshots.len(), 4);
-
-        let boot = std::fs::read(&summary.snapshots[0]).unwrap();
-        let page = std::fs::read(&summary.snapshots[1]).unwrap();
-        let gray = std::fs::read(&summary.snapshots[2]).unwrap();
-        let wake = std::fs::read(&summary.snapshots[3]).unwrap();
-
+        let boot = read(summary, 0);
         assert_eq!(&boot[0..2], b"BM");
         assert_eq!(boot.len(), 54 + 800 * 480 * 3);
-        assert_ne!(boot, page);
-        assert_ne!(page, gray);
-        assert_ne!(gray, wake);
+        assert!(summary.mah_spent > 0.3, "battery model must drain: {}", summary.mah_spent);
+        assert!(summary.battery_percent < 76, "battery must drop below its start");
         for path in &summary.snapshots {
             assert!(path.to_string_lossy().contains(prefix));
         }
@@ -177,21 +181,33 @@ mod tests {
     fn boot_tap_wake_pipeline() {
         let dir = std::env::temp_dir().join("minios-sim-test-rust");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_pipeline(&boot_tap_wake(&dir), "");
+        let summary = boot_tap_wake(&dir);
+        assert_shape(&summary, "");
+        assert_ne!(read(&summary, 0), read(&summary, 1));
+        assert_ne!(read(&summary, 1), read(&summary, 3));
+        assert_ne!(read(&summary, 2), read(&summary, 3));
     }
 
     #[test]
     fn boot_tap_wake_lua_pipeline() {
         let dir = std::env::temp_dir().join("minios-sim-test-lua");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_pipeline(&boot_tap_wake_lua(&dir), "lua-");
+        let summary = boot_tap_wake_lua(&dir);
+        assert_shape(&summary, "lua-");
+        assert_ne!(read(&summary, 0), read(&summary, 1));
+        assert_ne!(read(&summary, 1), read(&summary, 3));
+        assert_ne!(read(&summary, 2), read(&summary, 3));
     }
 
     #[test]
     fn shell_pipeline() {
         let dir = std::env::temp_dir().join("minios-sim-test-shell");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_pipeline(&boot_shell(&dir), "shell-");
+        let summary = boot_shell(&dir);
+        assert_shape(&summary, "shell-");
+        assert_ne!(read(&summary, 0), read(&summary, 1), "swipe must change the page");
+        assert_ne!(read(&summary, 1), read(&summary, 2), "tab tap must change the page");
+        assert_ne!(read(&summary, 2), read(&summary, 3), "wake must return home");
     }
 
     #[test]

@@ -277,6 +277,93 @@ function kit.column(t)
   return w
 end
 
+function kit.tabs(t)
+  local w = {}
+  local items = t.items or {}
+  local size = t.size or 16
+  local h = t.h or 44
+  local gap = t.gap or 8
+  function w:measure(width)
+    w._h = h
+    return h
+  end
+  function w:draw(c, x, y, width)
+    remember(w, x, y, width, h)
+    local n = #items
+    if n == 0 then
+      return
+    end
+    local tw = math.floor((width - gap * (n - 1)) / n)
+    local cx = x
+    for i = 1, n do
+      local item = items[i]
+      local label = item.text or ""
+      local style = "regular"
+      local ink = "black"
+      local fill = false
+      if item.id == t.active then
+        style = "bold"
+        ink = "white"
+        fill = true
+      end
+      if fill then
+        c:rect_fill(cx, y, tw, h, "black")
+      else
+        c:rect_stroke(cx, y, tw, h, "gray")
+      end
+      local lw = width_of(label, size, style)
+      local tx = cx + (tw - lw) / 2
+      local ty = y + (h - height_of(size)) / 2
+      c:text(math.floor(tx), math.floor(ty), label, ink, size, style)
+      item._x = cx
+      item._y = y
+      item._tw = tw
+      item._hh = h
+      cx = cx + tw + gap
+    end
+  end
+  function w:hit(x, y)
+    for i = 1, #items do
+      local item = items[i]
+      if item.id and x >= item._x and x <= item._x + item._tw
+        and y >= item._y and y <= item._y + item._hh then
+        return item.id
+      end
+    end
+    return nil
+  end
+  return w
+end
+
+function kit.swipe_guard(t)
+  local guard = {}
+  local threshold = (t and t.threshold) or 110
+  local down_x = 0
+  local down_y = 0
+  local down = false
+  function guard:feed(phase, x, y)
+    if phase == "down" then
+      down = true
+      down_x = x
+      down_y = y
+      return nil
+    end
+    if phase == "up" and down then
+      down = false
+      local dx = x - down_x
+      local dy = y - down_y
+      if dx < -threshold and math.abs(dy) < 60 then
+        return "left"
+      end
+      if dx > threshold and math.abs(dy) < 60 then
+        return "right"
+      end
+    end
+    return nil
+  end
+  return guard
+end
+
 function kit.list(t)
   local w = {}
   local items = t.items or {}
